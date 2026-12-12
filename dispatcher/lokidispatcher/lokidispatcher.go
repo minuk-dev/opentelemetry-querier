@@ -341,9 +341,12 @@ func (d *Dispatcher) streamsResult(raw json.RawMessage) (*qdata.Result, error) {
 		}
 
 		for _, entry := range stream.Values {
-			if record := entryToRecord(entry, labels); record != nil {
-				logs.Records = append(logs.Records, record)
+			record := entryToRecord(entry, labels)
+			if record == nil {
+				return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: malformed stream entry")
 			}
+
+			logs.Records = append(logs.Records, record)
 		}
 	}
 
@@ -355,7 +358,7 @@ func (d *Dispatcher) streamsResult(raw json.RawMessage) (*qdata.Result, error) {
 // stream labels plus any per-entry structured metadata) so downstream mutation
 // of one record never aliases the others in the stream.
 func entryToRecord(entry []json.RawMessage, labels *qdata.KeyValueList) *qdata.LogRecord {
-	if len(entry) < entryFields {
+	if len(entry) < entryFields || len(entry) > entryFields+1 {
 		return nil
 	}
 
@@ -371,21 +374,16 @@ func entryToRecord(entry []json.RawMessage, labels *qdata.KeyValueList) *qdata.L
 		return nil
 	}
 
-	var line string
+	var line *string
 
-	_ = json.Unmarshal(entry[1], &line)
+	err = json.Unmarshal(entry[1], &line)
+	if err != nil || line == nil {
+		return nil
+	}
 
 	attrs := cloneAttrs(labels)
-
-	// A third element, when present, is structured metadata (Loki 3.x): merge it
-	// as per-record attributes.
-	if len(entry) > entryFields {
-		var metadata map[string]string
-		if json.Unmarshal(entry[len(entry)-1], &metadata) == nil {
-			for key, value := range metadata {
-				qdata.AttrPutString(attrs, key, value)
-			}
-		}
+	if len(entry) > entryFields && !mergeMetadata(entry[entryFields], attrs) {
+		return nil
 	}
 
 	stamp := timestamppb.New(time.Unix(0, nanos))
@@ -394,7 +392,7 @@ func entryToRecord(entry []json.RawMessage, labels *qdata.KeyValueList) *qdata.L
 		Start:       stamp,
 		End:         stamp,
 		Severity:    qdatav1.Severity_SEVERITY_UNSPECIFIED,
-		Body:        qdata.Str(line),
+		Body:        qdata.Str(*line),
 		TraceId:     "",
 		SpanId:      "",
 		Fingerprint: "",
@@ -530,4 +528,23 @@ func (d *Dispatcher) applyLogOptions(options *qdata.LogOptions, form url.Values)
 	}
 
 	return nil
+}
+
+func mergeMetadata(raw json.RawMessage, attrs *qdata.KeyValueList) bool {
+	var metadata map[string]*string
+
+	err := json.Unmarshal(raw, &metadata)
+	if err != nil || metadata == nil {
+		return false
+	}
+
+	for key, value := range metadata {
+		if value == nil {
+			return false
+		}
+
+		qdata.AttrPutString(attrs, key, *value)
+	}
+
+	return true
 }
