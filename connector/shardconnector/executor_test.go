@@ -78,6 +78,7 @@ func TestRouting(t *testing.T) {
 				cfg.Fallback = policy
 				cfg.DefaultShard = west
 				original := selectQuery(predicate)
+				original.Range = &qdata.TimeRange{End: timestamppb.New(time.Unix(5, 0))}
 				original.LogOptions = &qdata.LogOptions{Limit: 5}
 				qdata.SetTenantID(original, "acme")
 

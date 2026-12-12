@@ -1,8 +1,11 @@
 package shardconnector_test
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/minuk-dev/opentelemetry-querier/connector/shardconnector"
 	pb "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
@@ -118,5 +121,59 @@ func TestLogLimitAfterMerge(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, result.GetLogs().GetRecords(), 1)
 		require.Equal(t, want, result.GetLogs().GetRecords()[0].GetStart().GetSeconds())
+	}
+}
+
+func TestImplicitTimeAcrossShards(t *testing.T) {
+	t.Parallel()
+	// Simulate storage choosing its own evaluation time if no timestamp was supplied.
+	backend := func(seconds int64) pipeline.HandlerFunc {
+		return func(_ context.Context, child *qdata.Query) (*qdata.Result, error) {
+			stamp := child.GetRange().GetEnd()
+			if stamp == nil {
+				stamp = timestamppb.New(time.Unix(seconds, 0))
+			} else if qdata.Metadata(child, qdata.MetadataImplicitEvaluationTime) == "" {
+				return nil, context.Canceled
+			}
+
+			data := series("api", "test", 1)
+			data.Points[0].End = stamp
+
+			return metrics(data), nil
+		}
+	}
+	worker := build(t, shardconnector.NewFactory(), config(t), map[string]pipeline.Handler{
+		east: backend(1), west: backend(2),
+	})
+	query := selectQuery(nil)
+	query.Plan = qdata.Plan(qdata.AggregateNode(qdata.AggSum, nil, nil, 0, query.GetPlan().GetRoot()))
+	result, err := worker.Dispatch(t.Context(), query)
+	require.NoError(t, err)
+	require.Nil(t, query.GetRange())
+
+	points := result.GetMetrics().GetSeries()[0].GetPoints()
+	require.Len(t, points, 1)
+	require.InDelta(t, 2, points[0].GetValue().GetDoubleValue(), 1e-9)
+}
+
+func TestMetadataNeedsEveryShard(t *testing.T) {
+	t.Parallel()
+	cfg := config(t)
+	cfg.Strategy.Routes = map[string]string{"seoul": "logs/a", "busan": "logs/b"}
+	counted := &qdata.Logs{
+		SearchMetadata: &pb.SearchMetadata{Total: &pb.SearchTotal{Value: proto.Int64(2), Relation: "eq"}},
+	}
+
+	target := func(logs *qdata.Logs) pipeline.HandlerFunc {
+		return respond(&qdata.Result{Signal: qdata.SignalLogs, Data: &pb.Result_Logs{Logs: logs}})
+	}
+	for _, pair := range [][2]*qdata.Logs{{counted, {}}, {{}, counted}} {
+		worker := build(t, shardconnector.NewFactory(), cfg, map[string]pipeline.Handler{
+			"logs/a": target(pair[0]), "logs/b": target(pair[1]),
+		})
+		query := &qdata.Query{Plan: qdata.Plan(qdata.SelectNode(qdata.SignalLogs, nil))}
+		result, err := worker.Dispatch(t.Context(), query)
+		require.NoError(t, err)
+		require.Nil(t, result.GetLogs().GetSearchMetadata().GetTotal())
 	}
 }

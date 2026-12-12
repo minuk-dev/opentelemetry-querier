@@ -12,6 +12,7 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Executor plans one logical request and executes the selected leaf pipelines.
@@ -53,6 +54,7 @@ func (e *Executor) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Res
 	}
 
 	child := proto.CloneOf(query)
+	pinEvaluationTime(child)
 
 	reductions, err := plan(child, e.signal)
 	if err != nil {
@@ -92,6 +94,21 @@ func (e *Executor) route(query *qdata.Query) ([]string, error) {
 	}
 
 	return slices.Compact(names), nil
+}
+
+// Pin implicit instant evaluations once. Otherwise each leaf uses its own
+// clock and the final reduction groups points from one query into separate steps.
+func pinEvaluationTime(query *qdata.Query) {
+	if query.GetContext() != qdata.ContextInstant || query.GetRange().GetEnd() != nil {
+		return
+	}
+
+	if query.GetRange() == nil {
+		query.Range = new(qdata.TimeRange)
+	}
+
+	query.Range.End = timestamppb.Now()
+	qdata.SetMetadata(query, qdata.MetadataImplicitEvaluationTime, "true")
 }
 
 func plan(child *qdata.Query, signal qdata.Signal) ([]*qdata.Aggregate, error) {

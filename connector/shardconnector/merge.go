@@ -64,6 +64,7 @@ func invalidResult() error {
 
 func mergeLogs(parts []*qdata.Result, options *qdata.LogOptions) (*qdata.Logs, error) {
 	logs := new(qdata.Logs)
+	completeMetadata := true
 
 	for _, part := range parts {
 		meta := part.GetLogs().GetSearchMetadata()
@@ -72,9 +73,17 @@ func mergeLogs(parts []*qdata.Result, options *qdata.LogOptions) (*qdata.Logs, e
 		}
 
 		logs.Records = append(logs.Records, part.GetLogs().GetRecords()...)
-		if meta != nil {
+
+		if meta == nil {
+			completeMetadata = false
+		} else {
 			mergeSearchMetadata(logs, meta)
 		}
+	}
+
+	// A total from a subset of shards cannot describe the combined result.
+	if !completeMetadata {
+		logs.SearchMetadata = nil
 	}
 
 	slices.SortStableFunc(logs.Records, func(left, right *qdata.LogRecord) int {
