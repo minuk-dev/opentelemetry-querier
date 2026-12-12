@@ -429,7 +429,7 @@ func metricsToVector(metrics *qdata.Metrics) []lokiEntry {
 		points := series.GetPoints()
 		if len(points) > 0 {
 			last := points[len(points)-1]
-			seconds := float64(last.GetEnd().AsTime().UnixNano()) / nanosPerSecond
+			seconds := qdata.EpochSeconds(last.GetEnd().AsTime())
 			value := strconv.FormatFloat(last.GetValue().GetDoubleValue(), 'f', fullPrecision, floatBitSize)
 			entry.Value = []any{seconds, value}
 		}
@@ -446,7 +446,7 @@ func metricsToMatrix(metrics *qdata.Metrics) []lokiEntry {
 	for _, series := range metrics.GetSeries() {
 		entry := lokiEntry{Stream: nil, Metric: seriesLabels(series), Value: nil, Values: nil}
 		for _, point := range series.GetPoints() {
-			seconds := float64(point.GetEnd().AsTime().UnixNano()) / nanosPerSecond
+			seconds := qdata.EpochSeconds(point.GetEnd().AsTime())
 			value := strconv.FormatFloat(point.GetValue().GetDoubleValue(), 'f', fullPrecision, floatBitSize)
 			entry.Values = append(entry.Values, []any{seconds, value})
 		}

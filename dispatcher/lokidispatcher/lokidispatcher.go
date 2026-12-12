@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
+	"github.com/minuk-dev/opentelemetry-querier/dispatcher/internal/promapi"
 	qdatav1 "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
@@ -447,7 +448,7 @@ func (d *Dispatcher) metricsResult(raw json.RawMessage, resultType string) (*qda
 			qdata.AttrPutString(series.Attributes, key, value)
 		}
 
-		points, decodeErr := dispatcher.DecodeMetricPoints(resultType, sample.Value, sample.Values)
+		points, decodeErr := promapi.DecodeMetricPoints(resultType, sample.Value, sample.Values)
 		if decodeErr != nil {
 			return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: %v", decodeErr)
 		}

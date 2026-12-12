@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/minuk-dev/opentelemetry-querier/acceptor/prometheusacceptor"
-	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
+
 	qdatav1 "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
 	"github.com/minuk-dev/opentelemetry-querier/pipeline"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
@@ -377,11 +377,11 @@ func TestMetricTimestampRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	for _, seconds := range []float64{10413792000, -11676096000, -0.25, 0, 1700000000.125} {
-		points, err := dispatcher.DecodeMetricPoints("vector", []any{seconds, "1"}, nil)
-		require.NoError(t, err)
+		stamp := qdata.TimestampFromSeconds(seconds)
+		require.NotNil(t, stamp)
 
 		result := metricsResult()
-		result.GetMetrics().GetSeries()[0].Points = points
+		result.GetMetrics().GetSeries()[0].Points[0].End = stamp
 		server := serve(t, stubHandler{result: result, err: nil})
 		status, body := getJSON(t, server.URL+"/api/v1/query?query=up")
 		require.Equal(t, http.StatusOK, status)

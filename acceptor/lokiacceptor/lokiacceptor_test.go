@@ -582,3 +582,31 @@ func TestEmptyResultsPreserveResultType(t *testing.T) {
 		})
 	}
 }
+
+func TestMetricTimestampOutput(t *testing.T) {
+	t.Parallel()
+
+	for _, seconds := range []int64{16725225600, 10413792000, -11676096000, -1, 0, 1700000000} {
+		result := metricsResult()
+		result.GetMetrics().GetSeries()[0].GetPoints()[0].End = timestamppb.New(time.Unix(seconds, 750000000))
+		server := serve(t, stubHandler{result: result, err: nil})
+
+		query := url.QueryEscape(`sum(rate({job="api"}[5m]))`)
+		paths := []string{"/loki/api/v1/query?query=", "/loki/api/v1/query_range?start=1700000000&end=1700000060&query="}
+
+		for _, path := range paths {
+			status, body := get(t, server.URL+path+query)
+			require.Equal(t, http.StatusOK, status)
+			require.Len(t, body.Data.Result, 1)
+
+			entry := body.Data.Result[0]
+			if body.Data.ResultType == "matrix" {
+				require.Len(t, entry.Values, 1)
+				entry.Value = entry.Values[0]
+			}
+
+			require.Len(t, entry.Value, 2)
+			assert.InDelta(t, float64(seconds)+0.75, entry.Value[0], 1e-9)
+		}
+	}
+}

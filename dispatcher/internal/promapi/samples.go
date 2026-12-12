@@ -1,13 +1,11 @@
-package dispatcher
+// Package promapi decodes metric samples shared by Prometheus and Loki.
+package promapi
 
 import (
 	"errors"
-	"math"
 	"strconv"
-	"time"
 
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 var errInvalidSample = errors.New("malformed upstream metric sample")
@@ -64,31 +62,10 @@ func decodePoint(pair []any) (*qdata.MetricPoint, error) {
 		return nil, errInvalidSample
 	}
 
-	stamp := sampleTimestamp(seconds)
+	stamp := qdata.TimestampFromSeconds(seconds)
 	if stamp == nil {
 		return nil, errInvalidSample
 	}
 
 	return &qdata.MetricPoint{Start: stamp, End: stamp, Value: qdata.Double(parsed)}, nil
-}
-
-// The protobuf time range is wider than an int64 count of nanoseconds.
-func sampleTimestamp(seconds float64) *timestamppb.Timestamp {
-	const (
-		minSeconds = -62135596800
-		endSeconds = 253402300800
-	)
-
-	if math.IsNaN(seconds) || seconds < minSeconds || seconds >= endSeconds {
-		return nil
-	}
-
-	whole, fraction := math.Modf(seconds)
-
-	stamp := timestamppb.New(time.Unix(int64(whole), int64(math.Round(fraction*float64(time.Second)))))
-	if !stamp.IsValid() {
-		return nil
-	}
-
-	return stamp
 }
