@@ -108,8 +108,23 @@ func putSample(kvl *qdata.KeyValueList, sample *qdata.Value, valueLabel string) 
 func logRows(logs *qdata.Logs) []*qdata.Row {
 	rows := make([]*qdata.Row, 0, len(logs.GetRecords()))
 
+	columns := map[string]struct{}{}
+
+	for _, record := range logs.GetRecords() {
+		for _, attr := range record.GetAttributes().GetValues() {
+			columns[attr.GetKey()] = struct{}{}
+		}
+	}
+
+	bodyLabel := allocateAlias(columns, logBodyColumn, qdata.ShadowedLabelPrefix)
+
 	for _, record := range logs.GetRecords() {
 		kvl := cloneAttrs(record.GetAttributes())
+		if label, ok := qdata.AttrGet(kvl, logBodyColumn); ok {
+			qdata.AttrDelete(kvl, logBodyColumn)
+			qdata.AttrPut(kvl, bodyLabel, label)
+		}
+
 		qdata.AttrPut(kvl, logBodyColumn, record.GetBody())
 		rows = append(rows, &qdata.Row{Values: kvl})
 	}
