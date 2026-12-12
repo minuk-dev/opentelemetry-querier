@@ -1,16 +1,20 @@
 package jwtauthextension //nolint:testpackage // Exercises the internal JWT verifier and its claims mapping.
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
-
-	"net/http"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
@@ -75,4 +79,73 @@ func TestJWTAuthenticator(t *testing.T) {
 			require.Equal(t, []string{"readers"}, principal.Groups)
 		})
 	}
+}
+
+func TestJWKSRefresh(t *testing.T) {
+	t.Parallel()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	modulus := base64.RawURLEncoding.EncodeToString(key.N.Bytes())
+
+	var requests atomic.Int32
+
+	started, release := make(chan struct{}), make(chan struct{})
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		generation := requests.Add(1)
+		if generation == 1 {
+			close(started)
+
+			select {
+			case <-release:
+			case <-request.Context().Done():
+				return
+			}
+		}
+
+		_, _ = fmt.Fprintf(writer, `{"keys":[{"kty":"RSA","kid":"%d","n":"%s","e":"AQAB"}]}`, generation, modulus)
+	}))
+	defer server.Close()
+
+	now := time.Now()
+	cache := new(jwksCache)
+	cache.url, cache.client, cache.now = server.URL, server.Client(), func() time.Time { return now }
+	token := jwt.New(jwt.SigningMethodRS256)
+	token.Header["kid"] = "1"
+	first := make(chan error, 1)
+
+	go func() {
+		_, err := cache.lookup(t.Context(), token)
+		first <- err
+	}()
+
+	<-started
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = cache.lookup(canceled, token)
+
+	close(release)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, <-first)
+
+	_, err = cache.lookup(t.Context(), token)
+	require.NoError(t, err)
+
+	token.Header["kid"] = "2"
+	_, err = cache.lookup(t.Context(), token)
+	require.Error(t, err)
+	require.EqualValues(t, 1, requests.Load())
+
+	now = now.Add(jwksRefreshInterval)
+	_, err = cache.lookup(t.Context(), token)
+	require.NoError(t, err)
+
+	token.Header["kid"] = "1"
+	_, err = cache.lookup(t.Context(), token)
+	require.Error(t, err)
+	require.EqualValues(t, 2, requests.Load())
 }

@@ -239,7 +239,7 @@ type jwksCache struct {
 	refreshAfter time.Time
 	expires      time.Time
 	keys         map[string]*rsa.PublicKey
-	refreshing   bool
+	refreshing   chan struct{}
 }
 
 func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
@@ -256,13 +256,19 @@ func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
 		return key, nil
 	}
 
-	if c.refreshing || now.Before(c.refreshAfter) {
+	if done := c.refreshing; done != nil {
+		c.mu.Unlock()
+
+		return c.waitForKey(ctx, done, id)
+	}
+
+	if now.Before(c.refreshAfter) {
 		c.mu.Unlock()
 
 		return nil, errJWTKeyUnavailable
 	}
 
-	c.refreshing = true
+	c.refreshing = make(chan struct{})
 	c.refreshAfter = now.Add(jwksRefreshInterval)
 	c.mu.Unlock()
 
@@ -270,7 +276,8 @@ func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.refreshing = false
+	close(c.refreshing)
+	c.refreshing = nil
 
 	if err != nil {
 		return nil, err
@@ -284,6 +291,23 @@ func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
 	}
 
 	return keys[id], nil
+}
+
+func (c *jwksCache) waitForKey(ctx context.Context, done <-chan struct{}, id string) (*rsa.PublicKey, error) {
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for JWKS: %w", ctx.Err())
+	case <-done:
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if key := c.keys[id]; key != nil && c.now().Before(c.expires) {
+		return key, nil
+	}
+
+	return nil, errJWTKeyUnavailable
 }
 
 func (c *jwksCache) fetch(ctx context.Context) (map[string]*rsa.PublicKey, error) {
