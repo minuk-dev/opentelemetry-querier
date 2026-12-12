@@ -54,6 +54,7 @@ func TestMissingBackendResult(t *testing.T) {
 	pipe := pipeline.New("metrics", nil, new(stubDispatcher))
 	result, err := pipe.Handle(t.Context(), new(qdata.Query))
 	require.Nil(t, result)
+	require.EqualError(t, err, `pipeline "metrics": missing dispatcher result`)
 	require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
 }
 

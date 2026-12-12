@@ -158,3 +158,5 @@ admission latency when configured), `querier.query.in_flight`, and
 `querier.query.cache.lookups`. Only fixed stage and outcome labels are used.
 Inbound W3C trace context is propagated into pipeline and connector spans.
 Query payloads, identity values and error strings are omitted from telemetry.
+
+A dispatcher returning neither a result nor an error counts as unavailable, including during recovery probes.
