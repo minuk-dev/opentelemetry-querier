@@ -58,6 +58,13 @@ IDs are rejected. Each target receives a separate copy of the authorized query.
 - `parallelism` (default 4) caps workers per request. Leaf limits, tenant
   admission, cancellation and the parent deadline remain in force. A shard
   error cancels peer work and fails the request without fallback.
+- `max_read_bytes` optionally caps cumulative HTTP response body bytes across
+  all selected Prometheus, Loki and Elasticsearch targets before JSON decoding.
+  Zero disables the extra cap. Retries and error bodies consume the same
+  allowance. Cache hits consume no HTTP bytes. Nested connectors also charge
+  the parent budget. Each concurrent read can have up to 32 KiB in flight.
+  This is a byte budget, not a process memory limit. Custom HTTP backends
+  can opt in with dispatcher.ReadResponseBody.
 - `max_bytes` (default 64 MiB) limits the combined encoded protobuf size of
   shard responses, including labels and feedback. It is checked on each completed
   response, so retain backend limits for concurrent reads and decoding.

@@ -29,6 +29,8 @@ type Executor struct {
 // Dispatch preserves all request state, including policy-enforced predicates.
 // Strip global reductions only on distributed requests, never on a direct route.
 func (e *Executor) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Result, error) {
+	ctx = dispatcher.WithReadBudget(ctx, e.cfg.MaxReadBytes)
+
 	signals := qdata.PlanSignals(query.GetPlan())
 	if len(signals) != 1 || signals[0] != e.signal {
 		return nil, qerror.New(qerror.CodeInvalidArgument, "shard: incompatible signal")

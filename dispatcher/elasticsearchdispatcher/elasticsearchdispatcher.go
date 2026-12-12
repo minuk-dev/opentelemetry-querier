@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,7 +40,7 @@ const DefaultSize = 100
 const defaultTimeout = 30 * time.Second
 
 // maxResponseBytes bounds the decoded body before JSON parsing.
-const maxResponseBytes = 16 << 20
+const maxResponseBytes = dispatcher.MaxResponseBytes
 
 // Config configures the upstream Elasticsearch.
 type Config struct {
@@ -145,9 +144,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.R
 
 	defer func() { _ = resp.Body.Close() }()
 
-	payload, err := d.readResponseBody(resp.Body)
+	payload, err := dispatcher.ReadResponseBody(ctx, resp.Body, d.cfg.MaxResponseBytes)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read elasticsearch response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -155,28 +154,6 @@ func (d *Dispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.R
 	}
 
 	return d.parseResponse(payload)
-}
-
-func (d *Dispatcher) readResponseBody(reader io.Reader) ([]byte, error) {
-	limit := d.cfg.MaxResponseBytes
-	if limit == 0 {
-		limit = maxResponseBytes
-	}
-
-	payload, err := io.ReadAll(io.LimitReader(reader, limit+1))
-	if err != nil {
-		return nil, qerror.UpstreamTransportError(err)
-	}
-
-	if int64(len(payload)) > limit {
-		if d.cfg.MaxResponseBytes > 0 {
-			return nil, qerror.New(qerror.CodeResourceExhausted, "result exceeds max_response_bytes (%d)", limit)
-		}
-
-		return nil, qerror.New(qerror.CodeUnavailable, "upstream response exceeds %d bytes", maxResponseBytes)
-	}
-
-	return payload, nil
 }
 
 // queryClause renders the query's structured plan to an Elasticsearch query

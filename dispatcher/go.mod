@@ -2,6 +2,8 @@ module github.com/minuk-dev/opentelemetry-querier/dispatcher
 
 go 1.25.4
 
+require github.com/minuk-dev/opentelemetry-querier/qerror v0.1.0
+
 require (
 	github.com/minuk-dev/opentelemetry-querier/component v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/qdata v0.1.0
@@ -19,3 +21,5 @@ replace github.com/minuk-dev/opentelemetry-querier/component => ../component
 replace github.com/minuk-dev/opentelemetry-querier/gen => ../gen
 
 replace github.com/minuk-dev/opentelemetry-querier/qdata => ../qdata
+
+replace github.com/minuk-dev/opentelemetry-querier/qerror => ../qerror
