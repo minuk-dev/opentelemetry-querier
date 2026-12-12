@@ -13,9 +13,12 @@ version=$(awk '/core_version:/ {print $2}' "$repo/examples/standalone/builder.ya
 
 # Publish the candidate into an isolated Git repo for Go to fetch by version.
 # The URL rewrite and sumdb exception apply only to these local fixtures.
-git clone --quiet --no-local "$repo" "$tmp/modules"
+# Existing release tags belong to earlier commits. Only the fixture may
+# reuse the example version for the candidate under test.
+git clone --quiet --no-tags --no-local "$repo" "$tmp/modules"
 (cd "$tmp/modules" && git checkout --quiet --detach "$(git -C "$repo" rev-parse HEAD)" &&
-  scripts/tag-go-modules.sh "$version" >/dev/null)
+  scripts/tag-go-modules.sh "$version" >/dev/null &&
+  test "$(git rev-parse "acceptor/$version^{commit}")" = "$(git rev-parse HEAD)")
 git init --quiet "$tmp/plugin"
 cat > "$tmp/plugin/go.mod" <<MOD
 module $plugin
