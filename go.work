@@ -20,6 +20,9 @@ use (
 	./extension/athenzauthextension
 	./processor/athenzauthzprocessor
 	./extension/basicauthextension
+	./extension/jwtauthextension
+	./extension/oauthauthextension
+	./processor/scopeauthzprocessor
 	./gen
 	./pipeline
 	./processor
