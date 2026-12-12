@@ -238,6 +238,10 @@ func (d *Dispatcher) parseResponse(body []byte) (*qdata.Result, error) {
 			return nil, qerror.New(qerror.CodeUnavailable, "promdispatcher: decode %s: %v", resp.Data.ResultType, err)
 		}
 
+		if samples == nil {
+			return nil, qerror.New(qerror.CodeUnavailable, "prometheusdispatcher: expected a metric result array")
+		}
+
 		err = d.checkSamples(samples)
 		if err != nil {
 			return nil, err
