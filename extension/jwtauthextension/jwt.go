@@ -239,7 +239,12 @@ type jwksCache struct {
 	refreshAfter time.Time
 	expires      time.Time
 	keys         map[string]*rsa.PublicKey
-	refreshing   chan struct{}
+	refreshing   *keyRefresh
+}
+
+type keyRefresh struct {
+	done chan struct{}
+	err  error
 }
 
 func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
@@ -268,36 +273,45 @@ func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
 		return nil, errJWTKeyUnavailable
 	}
 
-	c.refreshing = make(chan struct{})
+	refresh := &keyRefresh{done: make(chan struct{}), err: nil}
+	c.refreshing = refresh
 	c.refreshAfter = now.Add(jwksRefreshInterval)
 	c.mu.Unlock()
+
+	// All callers, including the initiator, own only their wait.
+	go c.refresh(context.WithoutCancel(ctx), refresh)
+
+	return c.waitForKey(ctx, refresh, id)
+}
+
+func (c *jwksCache) refresh(parent context.Context, refresh *keyRefresh) {
+	ctx, cancel := context.WithTimeout(parent, jwksRequestTimeout)
+	defer cancel()
 
 	keys, err := c.fetch(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	close(c.refreshing)
 	c.refreshing = nil
 
-	if err != nil {
-		return nil, err
+	refresh.err = err
+	if err == nil {
+		c.keys = keys
+		c.expires = c.now().Add(jwksKeyLifetime)
 	}
 
-	c.keys = keys
-	c.expires = c.now().Add(jwksKeyLifetime)
-
-	if keys[id] == nil {
-		return nil, errJWTUnknownKey
-	}
-
-	return keys[id], nil
+	close(refresh.done)
 }
 
-func (c *jwksCache) waitForKey(ctx context.Context, done <-chan struct{}, id string) (*rsa.PublicKey, error) {
+func (c *jwksCache) waitForKey(ctx context.Context, refresh *keyRefresh, id string) (*rsa.PublicKey, error) {
 	select {
 	case <-ctx.Done():
 		return nil, fmt.Errorf("wait for JWKS: %w", ctx.Err())
-	case <-done:
+	case <-refresh.done:
+	}
+
+	if refresh.err != nil {
+		return nil, refresh.err
 	}
 
 	c.mu.Lock()
@@ -307,7 +321,7 @@ func (c *jwksCache) waitForKey(ctx context.Context, done <-chan struct{}, id str
 		return key, nil
 	}
 
-	return nil, errJWTKeyUnavailable
+	return nil, errJWTUnknownKey
 }
 
 func (c *jwksCache) fetch(ctx context.Context) (map[string]*rsa.PublicKey, error) {

@@ -139,10 +139,13 @@ func checkConcurrentRefresh(
 ) {
 	t.Helper()
 
+	owner, stopOwner := context.WithCancel(t.Context())
+	defer stopOwner()
+
 	first := make(chan error, 1)
 
 	go func() {
-		_, err := cache.lookup(t.Context(), token)
+		_, err := cache.lookup(owner, token)
 		first <- err
 	}()
 
@@ -157,7 +160,35 @@ func checkConcurrentRefresh(
 
 	_, err := cache.lookup(canceled, token)
 
+	stopOwner()
+
+	ownerErr := <-first
+
 	close(release)
 	require.ErrorIs(t, err, context.Canceled)
-	require.NoError(t, <-first)
+	require.ErrorIs(t, ownerErr, context.Canceled)
+	_, err = cache.lookup(t.Context(), token)
+	require.NoError(t, err)
+}
+
+func TestJWKSFailedRefreshBackoff(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		writer.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	cache := new(jwksCache)
+	cache.url, cache.client, cache.now = server.URL, server.Client(), time.Now
+	token := jwt.New(jwt.SigningMethodRS256)
+	token.Header["kid"] = "key"
+	_, err := cache.lookup(t.Context(), token)
+	require.Error(t, err)
+	_, err = cache.lookup(t.Context(), token)
+	require.ErrorIs(t, err, errJWTKeyUnavailable)
+	require.EqualValues(t, 1, calls.Load())
 }
