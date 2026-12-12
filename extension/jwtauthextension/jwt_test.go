@@ -65,7 +65,7 @@ func TestJWTAuthenticator(t *testing.T) {
 
 			query := http.Header{"Authorization": {"Bearer " + token}}
 
-			principal, err := auth(t.Context(), query)
+			principal, err := auth.Authenticate(t.Context(), query)
 			if !scenario.allow {
 				require.Error(t, err)
 				require.Equal(t, qerror.CodeUnauthenticated, qerror.CodeOf(err))
@@ -197,4 +197,38 @@ func TestJWKSFailedRefreshBackoff(t *testing.T) {
 	_, err = cache.lookup(t.Context(), token)
 	require.ErrorIs(t, err, errJWTKeyUnavailable)
 	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestShutdownCancelsSharedRefresh(t *testing.T) {
+	t.Parallel()
+
+	started := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		close(started)
+		<-req.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+
+	cache := new(jwksCache)
+	cache.client = server.Client()
+	cache.url = server.URL
+	cache.now = time.Now
+	token := jwt.New(jwt.SigningMethodRS256)
+	token.Header["kid"] = "first"
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := cache.lookup(t.Context(), token)
+		done <- err
+	}()
+
+	<-started
+
+	verifier := new(Server)
+	verifier.cache = cache
+	require.NoError(t, verifier.Shutdown(t.Context()))
+	require.Error(t, <-done)
+	_, err := cache.lookup(t.Context(), token)
+	require.ErrorIs(t, err, errJWTKeyUnavailable)
+	require.NoError(t, verifier.Shutdown(t.Context()))
 }
