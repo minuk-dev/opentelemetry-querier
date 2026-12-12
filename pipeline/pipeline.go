@@ -33,8 +33,11 @@ func (f HandlerFunc) Handle(ctx context.Context, q *qdata.Query) (*qdata.Result,
 	return f(ctx, q)
 }
 
+type quotaAdmittedKey struct{}
+
 // Pipeline is an ordered processor chain terminated by a dispatcher.
 type Pipeline struct {
+	AdmitQuota  func(context.Context) error
 	AuditLogger *slog.Logger
 	Name        string
 	// Timeout bounds the entire query. A zero value uses the caller deadline.
@@ -45,7 +48,7 @@ type Pipeline struct {
 
 // New builds a pipeline.
 func New(name string, processors []processor.Processor, disp dispatcher.Dispatcher) *Pipeline {
-	return &Pipeline{Name: name, Timeout: 0, AuditLogger: nil, Processors: processors, Dispatcher: disp}
+	return &Pipeline{Name: name, Timeout: 0, AdmitQuota: nil, AuditLogger: nil, Processors: processors, Dispatcher: disp}
 }
 
 // Handle validates the client's plan, runs the request path (processors in
@@ -150,6 +153,15 @@ func (p *Pipeline) handle(
 
 	decision.decision = "allow"
 	decision.reason = "request_policy"
+
+	if p.AdmitQuota != nil && ctx.Value(quotaAdmittedKey{}) == nil {
+		err := p.AdmitQuota(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		ctx = context.WithValue(ctx, quotaAdmittedKey{}, true)
+	}
 
 	return p.execute(ctx, query, p.Processors)
 }

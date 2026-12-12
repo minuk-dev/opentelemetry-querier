@@ -71,3 +71,25 @@ this event type to an audit sink. The fields include a server-generated
 reason and execution outcome. Principal, authority and tenant appear when
 verified. The event excludes authorization values, raw tokens, query data
 and upstream error text.
+
+## Shared tenant quotas
+
+```yaml
+service:
+  shared_quota:
+    redis_url_file: /run/secrets/querier-redis-url
+    namespace: production
+    timeout: 250ms
+    tenant: {rate: 50, burst: 100}
+    deployment: {rate: 500, burst: 1000}
+```
+
+Use one Redis endpoint and namespace for all replicas and pipelines sharing
+the deployment ceiling. The mounted file contains a Redis connection URL.
+Use `rediss://` for TLS. Redis time drives both buckets. The two token
+charges are atomic, and every top-level query consumes one token from each
+bucket before dispatch. Connector operands reuse the parent admission.
+Over-quota requests return HTTP 429 or gRPC RESOURCE_EXHAUSTED.
+Timeout or unavailability returns 502 or UNAVAILABLE and stops dispatch.
+Omit `shared_quota` to use the local `authratelimit` processor where
+configured. Its bucket is scoped to one processor instance.
