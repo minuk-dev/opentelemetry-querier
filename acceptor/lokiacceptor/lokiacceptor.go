@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -34,7 +33,6 @@ const DefaultEndpoint = "0.0.0.0:3100"
 
 const (
 	readHeaderTimeout = 10 * time.Second
-	nanosPerSecond    = 1e9
 	floatBitSize      = 64
 	fullPrecision     = -1
 	intBase           = 10
@@ -266,9 +264,12 @@ func parseTime(raw string) (time.Time, error) {
 	if strings.Contains(raw, ".") {
 		seconds, err := strconv.ParseFloat(raw, floatBitSize)
 		if err == nil {
-			whole, frac := math.Modf(seconds)
+			stamp := qdata.TimestampFromSeconds(seconds)
+			if stamp == nil {
+				return time.Time{}, errBadTime
+			}
 
-			return time.Unix(int64(whole), int64(frac*nanosPerSecond)), nil
+			return stamp.AsTime(), nil
 		}
 	}
 
@@ -429,7 +430,7 @@ func metricsToVector(metrics *qdata.Metrics) []lokiEntry {
 		points := series.GetPoints()
 		if len(points) > 0 {
 			last := points[len(points)-1]
-			seconds := float64(last.GetEnd().AsTime().UnixNano()) / nanosPerSecond
+			seconds := qdata.EpochSeconds(last.GetEnd().AsTime())
 			value := strconv.FormatFloat(last.GetValue().GetDoubleValue(), 'f', fullPrecision, floatBitSize)
 			entry.Value = []any{seconds, value}
 		}
@@ -446,7 +447,7 @@ func metricsToMatrix(metrics *qdata.Metrics) []lokiEntry {
 	for _, series := range metrics.GetSeries() {
 		entry := lokiEntry{Stream: nil, Metric: seriesLabels(series), Value: nil, Values: nil}
 		for _, point := range series.GetPoints() {
-			seconds := float64(point.GetEnd().AsTime().UnixNano()) / nanosPerSecond
+			seconds := qdata.EpochSeconds(point.GetEnd().AsTime())
 			value := strconv.FormatFloat(point.GetValue().GetDoubleValue(), 'f', fullPrecision, floatBitSize)
 			entry.Values = append(entry.Values, []any{seconds, value})
 		}
