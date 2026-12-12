@@ -37,7 +37,7 @@ func (d *auditDecision) recordDenial(err error, reason string) {
 func (p *Pipeline) audit(ctx context.Context, decision auditDecision, err error) {
 	outcome := "success"
 	if err != nil {
-		outcome = "error"
+		outcome = outcomeError
 	}
 
 	args := []slog.Attr{

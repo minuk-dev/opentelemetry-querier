@@ -25,6 +25,8 @@ type Telemetry struct {
 	cacheLookups metric.Int64Counter
 }
 
+const outcomeError = "error"
+
 type telemetryKey struct{}
 
 // NewTelemetry binds query instruments to the supplied providers.
@@ -115,7 +117,7 @@ func queryOutcome(err error) string {
 func failedQueryOutcome(code qerror.Code) string {
 	switch code {
 	case qerror.CodeInternal:
-		return "error"
+		return outcomeError
 	case qerror.CodeInvalidArgument:
 		return "invalid"
 	case qerror.CodeUnauthenticated:
@@ -134,7 +136,7 @@ func failedQueryOutcome(code qerror.Code) string {
 		return "backend_execution_error"
 	}
 
-	return "error"
+	return outcomeError
 }
 
 type ingressTelemetryKey struct{}

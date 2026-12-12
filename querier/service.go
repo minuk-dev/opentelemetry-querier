@@ -227,6 +227,7 @@ func (svc *Service) buildLeafPipelines(factories Factories, cfg *Config, built m
 		built[name] = pipeline.New(name, procs, disp)
 
 		built[name].Timeout = pipelineCfg.QueryTimeout
+
 		built[name].Concurrency = svc.concurrency
 		if pipelineCfg.AuthorizationAudit {
 			built[name].AuditLogger = svc.logger
