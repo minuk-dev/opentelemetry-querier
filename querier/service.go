@@ -215,6 +215,10 @@ func (svc *Service) buildLeafPipelines(factories Factories, cfg *Config, built m
 		if svc.quota != nil {
 			built[name].AdmitQuota = svc.quota.admit
 		}
+
+		if pipelineCfg.AuthorizationAudit {
+			built[name].AuditLogger = svc.logger
+		}
 	}
 
 	return nil
@@ -296,6 +300,10 @@ func (svc *Service) buildConnectorPipelines(
 		built[name].Timeout = pipelineCfg.QueryTimeout
 		if svc.quota != nil {
 			built[name].AdmitQuota = svc.quota.admit
+		}
+
+		if pipelineCfg.AuthorizationAudit {
+			built[name].AuditLogger = svc.logger
 		}
 	}
 
