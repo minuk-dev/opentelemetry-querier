@@ -235,35 +235,7 @@ func TestBuildBindsEnabledServerAuthenticator(t *testing.T) {
 
 	var handler pipeline.Handler
 
-	input := component.MustNewType("input")
-	verify := component.MustNewType("verify")
-	factories := querier.Factories{
-		Acceptors: map[component.Type]acceptor.Factory{
-			input: acceptor.NewFactory(input, emptyDefault, func(
-				_ context.Context, _ component.Settings, _ component.Config, next pipeline.Handler,
-			) (acceptor.Acceptor, error) {
-				handler = next
-
-				return fakeAcceptor{}, nil
-			}),
-		},
-		Extensions: map[component.Type]extension.Factory{
-			verify: extension.NewFactory(verify, emptyDefault, func(
-				context.Context, component.Settings, component.Config,
-			) (extension.Extension, error) {
-				return acceptor.AuthenticatorFunc(func(_ context.Context, headers http.Header) (acceptor.Principal, error) {
-					return acceptor.Principal{
-						Identity: qdata.Identity{
-							Authority: "test", Principal: headers.Get("X-Test-Principal"), Tenant: "", Groups: nil, Roles: nil, Scopes: nil,
-						},
-						Tenants: []string{"acme"},
-					}, nil
-				}), nil
-			}),
-		},
-		Dispatchers: map[component.Type]dispatcher.Factory{component.MustNewType("backend"): dispatcherFactory("backend")},
-		Processors:  nil, Connectors: nil,
-	}
+	factories := serverAuthenticatorFactories(&handler)
 	config := &querier.Config{
 		Acceptors:   map[string]map[string]any{"input": {"auth": map[string]any{"authenticator": "verify/client"}}},
 		Extensions:  map[string]map[string]any{"verify/client": {}},
@@ -292,4 +264,36 @@ func TestBuildBindsEnabledServerAuthenticator(t *testing.T) {
 	acceptor.PrepareIngress(query, http.Header{"X-Test-Principal": {"alice"}, "X-Scope-Orgid": {"other"}})
 	_, err = handler.Handle(t.Context(), query)
 	require.ErrorContains(t, err, "tenant outside verified scope")
+}
+
+func serverAuthenticatorFactories(handler *pipeline.Handler) querier.Factories {
+	input := component.MustNewType("input")
+	verify := component.MustNewType("verify")
+	return querier.Factories{
+		Acceptors: map[component.Type]acceptor.Factory{
+			input: acceptor.NewFactory(input, emptyDefault, func(
+				_ context.Context, _ component.Settings, _ component.Config, next pipeline.Handler,
+			) (acceptor.Acceptor, error) {
+				*handler = next
+
+				return fakeAcceptor{}, nil
+			}),
+		},
+		Extensions: map[component.Type]extension.Factory{
+			verify: extension.NewFactory(verify, emptyDefault, func(
+				context.Context, component.Settings, component.Config,
+			) (extension.Extension, error) {
+				return acceptor.AuthenticatorFunc(func(_ context.Context, headers http.Header) (acceptor.Principal, error) {
+					return acceptor.Principal{
+						Identity: qdata.Identity{
+							Authority: "test", Principal: headers.Get("X-Test-Principal"), Tenant: "", Groups: nil, Roles: nil, Scopes: nil,
+						},
+						Tenants: []string{"acme"},
+					}, nil
+				}), nil
+			}),
+		},
+		Dispatchers: map[component.Type]dispatcher.Factory{component.MustNewType("backend"): dispatcherFactory("backend")},
+		Processors:  nil, Connectors: nil,
+	}
 }
