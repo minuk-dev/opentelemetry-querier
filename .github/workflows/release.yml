@@ -80,11 +80,15 @@ jobs:
         run: |
           set -euo pipefail
           consumer=$(mktemp -d)
-          cp examples/standalone/{builder,config}.yaml "$consumer/"
+          cp examples/standalone/config.yaml "$consumer/"
+          pins="$PWD/scripts/release_pins.py"
+          python3 "$pins" prepare "$VERSION" examples/standalone/builder.yaml > "$consumer/builder.yaml"
           smoke="$PWD/scripts/smoke-standalone.py"
           cd "$consumer"
           GOBIN="$consumer/bin" go install "github.com/minuk-dev/opentelemetry-querier/cmd/builder@$VERSION"
           ./bin/builder --build --config builder.yaml
+          (cd dist && go list -m -f '{{.Path}} {{.Version}} {{if .Replace}}replaced{{end}}' all) |
+            python3 "$pins" verify "$VERSION" builder.yaml
           python3 "$smoke"
 
       - name: publish release

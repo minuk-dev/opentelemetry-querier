@@ -124,5 +124,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+      - name: test standalone release pins
+        run: python3 scripts/test_release_pins.py
       - name: install builder and build a consumer distribution
         run: scripts/test-standalone-builder.sh
