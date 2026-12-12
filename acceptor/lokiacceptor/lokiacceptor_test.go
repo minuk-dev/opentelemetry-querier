@@ -610,3 +610,19 @@ func TestMetricTimestampOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestFractionalTimestampBounds(t *testing.T) {
+	t.Parallel()
+
+	handler := &capturingHandler{result: logsResult(), seen: nil}
+	server := serve(t, handler)
+	endpoint := server.URL + `/loki/api/v1/query?query={job="api"}&time=`
+	status, _ := get(t, endpoint+"1.0e30")
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Nil(t, handler.seen)
+
+	status, _ = get(t, endpoint+"-1.000000001")
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, handler.seen)
+	require.Equal(t, int64(-1000000001), handler.seen.GetRange().GetEnd().AsTime().UnixNano())
+}

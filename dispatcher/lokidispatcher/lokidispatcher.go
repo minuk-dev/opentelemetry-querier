@@ -254,7 +254,7 @@ func setTimestamp(form url.Values, field string, instant time.Time) error {
 	}
 
 	value := strconv.FormatInt(nanos, 10)
-	if nanos != 0 && len(value) <= secondsDigits {
+	if nanos != 0 && len(strings.TrimPrefix(value, "-")) <= secondsDigits {
 		// Loki interprets short integers as Unix seconds.
 		value = instant.UTC().Format(time.RFC3339Nano)
 	}

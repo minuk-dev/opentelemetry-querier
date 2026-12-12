@@ -436,7 +436,7 @@ func TestDispatchPreservesExplicitTimeBounds(t *testing.T) {
 		{name: "fractional second", context: qdata.ContextInstant, start: nil,
 			end: timestamppb.New(time.Unix(0, int64(time.Millisecond))), want: url.Values{"time": {"1970-01-01T00:00:00.001Z"}}},
 		{name: "range across epoch", context: qdata.ContextRange, start: timestamppb.New(time.Unix(-1, 0)),
-			end: timestamppb.New(time.Unix(0, 0)), want: url.Values{"start": {"-1000000000"}, "end": {"0"}}},
+			end: timestamppb.New(time.Unix(0, 0)), want: url.Values{"start": {"1969-12-31T23:59:59Z"}, "end": {"0"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

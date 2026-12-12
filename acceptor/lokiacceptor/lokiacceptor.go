@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -34,7 +33,6 @@ const DefaultEndpoint = "0.0.0.0:3100"
 
 const (
 	readHeaderTimeout = 10 * time.Second
-	nanosPerSecond    = 1e9
 	floatBitSize      = 64
 	fullPrecision     = -1
 	intBase           = 10
@@ -266,9 +264,12 @@ func parseTime(raw string) (time.Time, error) {
 	if strings.Contains(raw, ".") {
 		seconds, err := strconv.ParseFloat(raw, floatBitSize)
 		if err == nil {
-			whole, frac := math.Modf(seconds)
+			stamp := qdata.TimestampFromSeconds(seconds)
+			if stamp == nil {
+				return time.Time{}, errBadTime
+			}
 
-			return time.Unix(int64(whole), int64(frac*nanosPerSecond)), nil
+			return stamp.AsTime(), nil
 		}
 	}
 

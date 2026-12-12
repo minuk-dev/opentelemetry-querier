@@ -35,7 +35,6 @@ const DefaultEndpoint = "0.0.0.0:9090"
 
 const (
 	readHeaderTimeout = 10 * time.Second
-	nanosPerSecond    = 1e9
 	floatBitSize      = 64
 	fullPrecision     = -1
 
@@ -267,13 +266,12 @@ func parseTime(raw string) (time.Time, error) {
 
 	seconds, err := strconv.ParseFloat(raw, floatBitSize)
 	if err == nil {
-		if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < -62135596800 || seconds >= 253402300800 {
+		stamp := qdata.TimestampFromSeconds(seconds)
+		if stamp == nil {
 			return time.Time{}, errBadTime
 		}
 
-		whole, fraction := math.Modf(seconds)
-
-		return time.Unix(int64(whole), int64(fraction*nanosPerSecond)), nil
+		return stamp.AsTime(), nil
 	}
 
 	parsed, err := time.Parse(time.RFC3339, raw)
