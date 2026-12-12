@@ -40,6 +40,7 @@ func newSigningFixture(t *testing.T) *signingFixture {
 
 	return &signingFixture{config: cfg, key: key}
 }
+
 func (s *signingFixture) headers(t *testing.T, configure func(*jwt.Token, jwt.MapClaims)) http.Header {
 	t.Helper()
 
@@ -56,6 +57,7 @@ func (s *signingFixture) headers(t *testing.T, configure func(*jwt.Token, jwt.Ma
 
 	return http.Header{"Authorization": {"Bearer " + value}}
 }
+
 func TestSignedJWTAdmission(t *testing.T) {
 	t.Parallel()
 	signer := newSigningFixture(t)
@@ -68,7 +70,23 @@ func TestSignedJWTAdmission(t *testing.T) {
 		token.Method = jwt.SigningMethodRS512
 		token.Header["alg"] = token.Method.Alg()
 	})
-	for _, headers := range []http.Header{{}, other.headers(t, nil), wrongAudience, otherAlgorithm} {
-		transport.check(t, headers, http.StatusUnauthorized, codes.Unauthenticated)
+	for name, headers := range map[string]http.Header{
+		"missing":              {},
+		"untrusted signature":  other.headers(t, nil),
+		"wrong audience":       wrongAudience,
+		"disallowed algorithm": otherAlgorithm,
+		"wrong issuer":         signer.headers(t, func(_ *jwt.Token, claims jwt.MapClaims) { claims["iss"] = "other" }),
+		"expired": signer.headers(t, func(_ *jwt.Token, claims jwt.MapClaims) {
+			claims["exp"] = time.Now().Add(-time.Hour).Unix()
+		}),
+		"not active": signer.headers(t, func(_ *jwt.Token, claims jwt.MapClaims) {
+			claims["nbf"] = time.Now().Add(time.Hour).Unix()
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			isolated := startAuthTransport(t, jwtauthextension.NewFactory(), &signer.config)
+			isolated.check(t, headers, http.StatusUnauthorized, codes.Unauthenticated)
+		})
 	}
 }
