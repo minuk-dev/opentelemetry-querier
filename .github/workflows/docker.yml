@@ -7,6 +7,14 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+# PR numbers are scoped to this repository, including contributions from forks.
+# Retargeting a PR emits edited. Its new merge revision supersedes the old one.
+# Pushes (including tag publications) always receive independent groups.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
