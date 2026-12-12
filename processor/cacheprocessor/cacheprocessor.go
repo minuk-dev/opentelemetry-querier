@@ -60,12 +60,14 @@ func New(cfg Config) (*Processor, error) {
 type cacheKey [sha256.Size]byte
 
 type cacheEntry struct {
-	key     cacheKey
-	payload []byte
-	expires time.Time
+	key      cacheKey
+	payload  []byte
+	vector   *metricSnapshot
+	retained int
+	expires  time.Time
 }
 
-func (e *cacheEntry) size() int { return sha256.Size + len(e.payload) }
+func (e *cacheEntry) size() int { return sha256.Size + e.retained }
 
 type cacheFlight struct {
 	done    chan struct{}
@@ -199,6 +201,10 @@ func serveEntry(
 	ctx context.Context, query *qdata.Query, entry *cacheEntry, next processor.DispatchFunc,
 	respond processor.RespondFunc,
 ) (*qdata.Result, error) {
+	if entry.vector != nil {
+		return respond(entry.vector.restore())
+	}
+
 	result := new(qdata.Result)
 
 	err := proto.Unmarshal(entry.payload, result)
@@ -389,7 +395,15 @@ func (c *Processor) encode(key cacheKey, result *qdata.Result) *cacheEntry {
 		return nil
 	}
 
-	return &cacheEntry{key: key, payload: payload, expires: time.Now().Add(c.cfg.TTL)}
+	entry := &cacheEntry{key: key, payload: payload, expires: time.Now().Add(c.cfg.TTL),
+		retained: len(payload), vector: nil}
+	if snapshot, size := snapshotMetrics(result, limit); snapshot != nil {
+		entry.vector = snapshot
+		entry.payload = nil
+		entry.retained = max(size, len(payload))
+	}
+
+	return entry
 }
 
 func (c *Processor) release(key cacheKey, flight *cacheFlight) {
