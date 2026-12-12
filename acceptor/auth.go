@@ -7,40 +7,20 @@ import (
 	"slices"
 	"time"
 
-	"github.com/minuk-dev/opentelemetry-querier/component"
-	"github.com/minuk-dev/opentelemetry-querier/component/extension"
+	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/pipeline"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// Principal carries a verified identity and the tenant scope issued by its authenticator.
-type Principal struct {
-	qdata.Identity
+// Principal is retained as an alias for existing extensions.
+type Principal = auth.Principal
 
-	Tenants []string
-}
+// ServerAuthenticator is the shared authentication extension interface.
+type ServerAuthenticator = auth.ServerAuthenticator
 
-// ServerAuthenticator verifies transport credentials before the query pipeline.
-type ServerAuthenticator interface {
-	extension.Extension
-
-	Authenticate(ctx context.Context, headers http.Header) (Principal, error)
-}
-
-// AuthenticatorFunc adapts a verifier that needs no lifecycle hooks.
-type AuthenticatorFunc func(context.Context, http.Header) (Principal, error)
-
-// Start is a no-op.
-func (AuthenticatorFunc) Start(context.Context, component.Host) error { return nil }
-
-// Shutdown is a no-op.
-func (AuthenticatorFunc) Shutdown(context.Context) error { return nil }
-
-// Authenticate verifies transport credentials.
-func (verify AuthenticatorFunc) Authenticate(ctx context.Context, headers http.Header) (Principal, error) {
-	return verify(ctx, headers)
-}
+// AuthenticatorFunc adapts a stateless verifier.
+type AuthenticatorFunc = auth.AuthenticatorFunc
 
 // AuthConfig references a service extension by ID.
 type AuthConfig struct {

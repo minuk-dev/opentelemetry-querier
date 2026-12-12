@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/minuk-dev/opentelemetry-querier/acceptor"
 	"github.com/minuk-dev/opentelemetry-querier/component"
 	"github.com/minuk-dev/opentelemetry-querier/component/extension"
+	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 	"golang.org/x/crypto/bcrypt"
@@ -57,7 +57,7 @@ type basicCredentials struct {
 	fallback  basicAccountRecord
 }
 
-func basicAuthenticator(cfg Config) (acceptor.AuthenticatorFunc, error) {
+func basicAuthenticator(cfg Config) (auth.AuthenticatorFunc, error) {
 	if cfg.Authority == "" || cfg.Realm == "" || len(cfg.Accounts) == 0 {
 		return nil, errBasicConfig
 	}
@@ -106,12 +106,12 @@ func loadBasicAccount(name string, values BasicAccount) (basicAccountRecord, err
 	return basicAccountRecord{hash: hash, tenants: values.Tenants}, nil
 }
 
-func (store basicCredentials) authenticate(_ context.Context, headers http.Header) (acceptor.Principal, error) {
-	denied := func() (acceptor.Principal, error) {
+func (store basicCredentials) authenticate(_ context.Context, headers http.Header) (auth.Principal, error) {
+	denied := func() (auth.Principal, error) {
 		err := qerror.New(qerror.CodeUnauthenticated, "invalid basic credentials")
 		err.Challenge = store.challenge
 
-		return acceptor.Principal{}, err
+		return auth.Principal{}, err
 	}
 
 	values := headers.Values("Authorization")
@@ -137,7 +137,7 @@ func (store basicCredentials) authenticate(_ context.Context, headers http.Heade
 		return denied()
 	}
 
-	return acceptor.Principal{
+	return auth.Principal{
 		Identity: qdata.Identity{
 			Authority: store.authority, Principal: username, Tenant: "",
 			Groups: nil, Roles: nil, Scopes: nil,

@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/minuk-dev/opentelemetry-querier/acceptor"
 	"github.com/minuk-dev/opentelemetry-querier/component"
 	"github.com/minuk-dev/opentelemetry-querier/component/extension"
+	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
@@ -52,12 +52,12 @@ func create(_ context.Context, _ component.Settings, cfg component.Config) (exte
 		Authority: config.Authority, Principal: config.Principal, Tenant: "", Groups: nil, Roles: nil, Scopes: nil,
 	}
 
-	return acceptor.AuthenticatorFunc(func(_ context.Context, headers http.Header) (acceptor.Principal, error) {
+	return auth.AuthenticatorFunc(func(_ context.Context, headers http.Header) (auth.Principal, error) {
 		if validToken(headers.Values("Authorization"), hashes) {
-			return acceptor.Principal{Identity: identity, Tenants: config.Tenants}, nil
+			return auth.Principal{Identity: identity, Tenants: config.Tenants}, nil
 		}
 
-		return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing or invalid Bearer credentials")
+		return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing or invalid Bearer credentials")
 	}), nil
 }
 

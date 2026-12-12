@@ -18,13 +18,10 @@ const (
 	metricNameColumn  = "__name__"
 	metricValueColumn = "value"
 	logBodyColumn     = "body"
-	// keyDelim separates a join key's column values into a tuple, chosen to not
-	// appear in label values.
-	keyDelim    = "\x00"
-	floatFmt    = -1
-	floatBit    = 64
-	decimalBase = 10
-	maxJoinRows = 10_000
+	floatFmt          = -1
+	floatBit          = 64
+	decimalBase       = 10
+	maxJoinRows       = 10_000
 )
 
 // resultToTable normalizes a single-signal backend Result into a relational
@@ -108,8 +105,23 @@ func putSample(kvl *qdata.KeyValueList, sample *qdata.Value, valueLabel string) 
 func logRows(logs *qdata.Logs) []*qdata.Row {
 	rows := make([]*qdata.Row, 0, len(logs.GetRecords()))
 
+	columns := map[string]struct{}{}
+
+	for _, record := range logs.GetRecords() {
+		for _, attr := range record.GetAttributes().GetValues() {
+			columns[attr.GetKey()] = struct{}{}
+		}
+	}
+
+	bodyLabel := allocateAlias(columns, logBodyColumn, qdata.ShadowedLabelPrefix)
+
 	for _, record := range logs.GetRecords() {
 		kvl := cloneAttrs(record.GetAttributes())
+		if label, ok := qdata.AttrGet(kvl, logBodyColumn); ok {
+			qdata.AttrDelete(kvl, logBodyColumn)
+			qdata.AttrPut(kvl, bodyLabel, label)
+		}
+
 		qdata.AttrPut(kvl, logBodyColumn, record.GetBody())
 		rows = append(rows, &qdata.Row{Values: kvl})
 	}
@@ -427,7 +439,7 @@ func sharedColumns(left, right *qdata.Table) []string {
 // false when the row lacks a key column or a value that cannot be stringified,
 // so such a row never matches.
 func keyTuple(row map[string]*qdata.Value, keys []string) (string, bool) {
-	parts := make([]string, 0, len(keys))
+	var tuple strings.Builder
 
 	for _, key := range keys {
 		value, ok := row[key]
@@ -440,10 +452,13 @@ func keyTuple(row map[string]*qdata.Value, keys []string) (string, bool) {
 			return "", false
 		}
 
-		parts = append(parts, text)
+		// Prefix byte lengths so embedded separators cannot move column boundaries.
+		tuple.WriteString(strconv.Itoa(len(text)))
+		tuple.WriteByte(':')
+		tuple.WriteString(text)
 	}
 
-	return strings.Join(parts, keyDelim), true
+	return tuple.String(), true
 }
 
 func rowMap(row *qdata.Row) map[string]*qdata.Value {
