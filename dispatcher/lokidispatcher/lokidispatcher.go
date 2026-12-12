@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
+	"github.com/minuk-dev/opentelemetry-querier/dispatcher/internal/promapi"
 	qdatav1 "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
@@ -266,7 +267,7 @@ func setTimestamp(form url.Values, field string, instant time.Time) error {
 	}
 
 	value := strconv.FormatInt(nanos, 10)
-	if nanos != 0 && len(value) <= secondsDigits {
+	if nanos != 0 && len(strings.TrimPrefix(value, "-")) <= secondsDigits {
 		// Loki interprets short integers as Unix seconds.
 		value = instant.UTC().Format(time.RFC3339Nano)
 	}
@@ -465,7 +466,7 @@ func (d *Dispatcher) metricsResult(raw json.RawMessage, resultType string) (*qda
 			qdata.AttrPutString(series.Attributes, key, value)
 		}
 
-		points, decodeErr := dispatcher.DecodeMetricPoints(resultType, sample.Value, sample.Values)
+		points, decodeErr := promapi.DecodeMetricPoints(resultType, sample.Value, sample.Values)
 		if decodeErr != nil {
 			return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: %v", decodeErr)
 		}

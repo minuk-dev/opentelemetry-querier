@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
+	"github.com/minuk-dev/opentelemetry-querier/dispatcher/internal/promapi"
 	qdatav1 "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
@@ -29,8 +30,7 @@ const defaultTimeout = 30 * time.Second
 const maxResponseBytes = 16 << 20
 
 const (
-	// nanosPerSecond converts between Prometheus float seconds and Go nanos.
-	nanosPerSecond = 1e9
+
 	// floatBitSize is the bit size used for float parsing/formatting.
 	floatBitSize = 64
 	// fullPrecision asks strconv to use the minimal digits round-tripping the value.
@@ -186,7 +186,7 @@ func (d *Dispatcher) buildRequest(query *qdata.Query, promQL string) (string, ur
 }
 
 func formatTime(instant time.Time) string {
-	seconds := float64(instant.Unix()) + float64(instant.Nanosecond())/nanosPerSecond
+	seconds := qdata.EpochSeconds(instant)
 
 	return strconv.FormatFloat(seconds, 'f', fullPrecision, floatBitSize)
 }
@@ -310,7 +310,7 @@ func metricsResult(
 			qdata.AttrPutString(series.Attributes, key, value)
 		}
 
-		points, decodeErr := dispatcher.DecodeMetricPoints(resultType, sample.Value, sample.Values)
+		points, decodeErr := promapi.DecodeMetricPoints(resultType, sample.Value, sample.Values)
 		if decodeErr != nil {
 			return nil, qerror.New(qerror.CodeUnavailable, "prometheusdispatcher: %v", decodeErr)
 		}
