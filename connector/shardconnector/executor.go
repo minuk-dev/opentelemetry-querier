@@ -39,28 +39,20 @@ func (e *Executor) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Res
 		return nil, err
 	}
 
-	err = e.checkLogs(names, query.GetLogOptions())
+	child := proto.CloneOf(query)
+	if e.signal == qdata.SignalLogs && len(names) > 1 {
+		pinLogDirection(child)
+	}
+
+	err = e.checkLogs(names, child.GetLogOptions())
 	if err != nil {
 		return nil, err
 	}
 
 	if len(names) == 1 {
-		result, handleErr := e.targets[names[0]].Handle(ctx, proto.CloneOf(query))
-		if handleErr != nil {
-			return nil, fmt.Errorf("shard %q: %w", names[0], handleErr)
-		}
-
-		var budget resultBudget
-
-		err = budget.add(e, result)
-		if err != nil {
-			return nil, err
-		}
-
-		return result, nil
+		return e.direct(ctx, names[0], child)
 	}
 
-	child := proto.CloneOf(query)
 	pinEvaluationTime(child)
 
 	reductions, err := plan(child, e.signal)
@@ -75,7 +67,35 @@ func (e *Executor) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Res
 		return nil, err
 	}
 
-	return merger.finish(ctx, query.GetLogOptions())
+	return merger.finish(ctx, child.GetLogOptions())
+}
+
+func (e *Executor) direct(ctx context.Context, name string, child *qdata.Query) (*qdata.Result, error) {
+	result, handleErr := e.targets[name].Handle(ctx, child)
+	if handleErr != nil {
+		return nil, fmt.Errorf("shard %q: %w", name, handleErr)
+	}
+
+	var budget resultBudget
+
+	err := budget.add(e, result)
+	if err != nil {
+		return nil, err
+	}
+
+	return result, nil
+}
+
+// Storage must select candidates in the same order as the global merge.
+// Once a leaf applies its limit, the coordinator cannot recover omitted rows.
+func pinLogDirection(child *qdata.Query) {
+	if child.GetLogOptions() == nil {
+		child.LogOptions = new(qdata.LogOptions)
+	}
+
+	if child.GetLogOptions().GetDirection() == "" {
+		child.LogOptions.Direction = "backward"
+	}
 }
 
 func (e *Executor) route(query *qdata.Query) ([]string, error) {

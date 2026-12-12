@@ -79,6 +79,7 @@ IDs are rejected. Each target receives a separate copy of the authorized query.
 - Log selections use a stable timestamp merge with a global request limit.
   Incomplete responses fail both exact and multi-target routes. Explicit direction
   and limit are checked against built-in log backends before fan-out.
-  Use the same default ordering on all shards (backward when unspecified)
-  and compatible per-shard limits. Each shard must supply enough records for
-  the requested global limit. This connector does not deduplicate replicas.
+  For multiple targets, an omitted direction becomes `backward` before each
+  shard limits its candidates. Direct routes preserve the backend default.
+  Set an explicit limit for a global cap. Without one, each backend applies
+  its own limit. This connector does not deduplicate replicas.
