@@ -34,3 +34,11 @@ each operand before table conversion and cap joined output. The default
 join output limit is 10,000 rows. Configured limits reject oversized
 results with HTTP 429 or gRPC RESOURCE_EXHAUSTED. Elasticsearch hit totals
 and partial flags retain their upstream meanings for permitted results.
+
+## Query time capabilities
+
+A dispatcher that actually translates offset or lookback can implement
+TimeCapabilityProvider and enable those fields independently. All other
+dispatchers reject nonzero modifiers before admission. The pipeline checks
+durations for validity even for an opted-in backend and rechecks modifiers
+after request processors. Implement the same checks in direct Dispatch calls.

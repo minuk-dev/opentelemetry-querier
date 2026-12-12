@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/minuk-dev/opentelemetry-querier/acceptor"
 	"github.com/minuk-dev/opentelemetry-querier/component"
 	"github.com/minuk-dev/opentelemetry-querier/component/extension"
+	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/extension/jwtauthextension"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
@@ -51,20 +51,20 @@ var (
 	errIntrospectionClientSecret = errors.New("introspection client secret is empty")
 )
 
-func oauthAuthenticator(cfg Config) (acceptor.AuthenticatorFunc, error) {
+func oauthAuthenticator(cfg Config) (extension.Extension, error) {
 	switch {
 	case cfg.JWT != nil && cfg.Introspection == nil:
 		jwtCfg := *cfg.JWT
 
-		claimsReader := func(token *jwt.Token, claims jwt.MapClaims) (acceptor.Principal, error) {
+		claimsReader := func(token *jwt.Token, claims jwt.MapClaims) (auth.Principal, error) {
 			if !validJWTAccessToken(token, claims) {
-				return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid JWT access token profile")
+				return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid JWT access token profile")
 			}
 
 			return oauthPrincipal(jwtCfg, claims)
 		}
 
-		authenticator, err := jwtauthextension.NewAuthenticator(jwtCfg, claimsReader)
+		authenticator, err := jwtauthextension.NewServer(jwtCfg, claimsReader)
 		if err != nil {
 			return nil, fmt.Errorf("initialize JWT access token verifier: %w", err)
 		}
@@ -87,7 +87,7 @@ func validJWTAccessToken(token *jwt.Token, claims jwt.MapClaims) bool {
 		issuedErr == nil && issuedAt != nil && clientID != "" && tokenID != ""
 }
 
-func oauthPrincipal(cfg jwtauthextension.Config, claims jwt.MapClaims) (acceptor.Principal, error) {
+func oauthPrincipal(cfg jwtauthextension.Config, claims jwt.MapClaims) (auth.Principal, error) {
 	principal, err := jwtauthextension.PrincipalFromClaims(cfg, claims)
 	if err != nil {
 		return principal, fmt.Errorf("resolve OAuth principal: %w", err)
@@ -96,7 +96,7 @@ func oauthPrincipal(cfg jwtauthextension.Config, claims jwt.MapClaims) (acceptor
 	if scope, exists := claims["scope"]; exists {
 		value, ok := scope.(string)
 		if !ok {
-			return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid OAuth scope claim")
+			return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid OAuth scope claim")
 		}
 
 		principal.Scopes = strings.Fields(value)
@@ -119,7 +119,7 @@ func (cfg IntrospectionConfig) validate() error {
 	return nil
 }
 
-func introspectionAuthenticator(cfg IntrospectionConfig) (acceptor.AuthenticatorFunc, error) {
+func introspectionAuthenticator(cfg IntrospectionConfig) (auth.AuthenticatorFunc, error) {
 	err := cfg.validate()
 	if err != nil {
 		return nil, err
@@ -148,31 +148,31 @@ func introspectionAuthenticator(cfg IntrospectionConfig) (acceptor.Authenticator
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	return func(ctx context.Context, headers http.Header) (acceptor.Principal, error) {
+	return func(ctx context.Context, headers http.Header) (auth.Principal, error) {
 		return introspect(ctx, client, cfg, secret, jwtauthextension.BearerToken(headers))
 	}, nil
 }
 
 func introspect(
 	ctx context.Context, client *http.Client, cfg IntrospectionConfig, secret, token string,
-) (acceptor.Principal, error) {
+) (auth.Principal, error) {
 	if token == "" {
-		return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing Bearer credentials")
+		return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing Bearer credentials")
 	}
 
 	claims, err := fetchIntrospection(ctx, client, cfg, secret, token)
 	if err != nil {
-		return acceptor.Principal{}, err
+		return auth.Principal{}, err
 	}
 
 	active, ok := claims["active"].(bool)
 	if !ok {
-		return acceptor.Principal{}, qerror.New(qerror.CodeUnavailable, "token introspection unavailable")
+		return auth.Principal{}, qerror.New(qerror.CodeUnavailable, "token introspection unavailable")
 	}
 
 	validator := jwt.NewValidator(jwt.WithIssuer(cfg.Issuer), jwt.WithAudience(cfg.Audience), jwt.WithExpirationRequired())
 	if !active || validator.Validate(claims) != nil {
-		return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "inactive or invalid access token")
+		return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "inactive or invalid access token")
 	}
 
 	var identityConfig jwtauthextension.Config

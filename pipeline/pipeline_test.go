@@ -48,6 +48,15 @@ func (d *stubDispatcher) Dispatch(_ context.Context, _ *qdata.Query) (*qdata.Res
 	return d.result, nil
 }
 
+func TestMissingBackendResult(t *testing.T) {
+	t.Parallel()
+
+	pipe := pipeline.New("metrics", nil, new(stubDispatcher))
+	result, err := pipe.Handle(t.Context(), new(qdata.Query))
+	require.Nil(t, result)
+	require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
+}
+
 func TestHandleRunsRequestForwardAndResultReverse(t *testing.T) {
 	t.Parallel()
 
@@ -391,4 +400,32 @@ func blockFirstDispatch(entered chan<- struct{}, calls *atomic.Int32) deadlineDi
 
 		return &qdata.Result{}, nil
 	}}
+}
+
+type offsetDispatcher struct{ *stubDispatcher }
+
+func (offsetDispatcher) TimeCapabilities() qdata.TimeCapabilities {
+	return qdata.TimeCapabilities{Offset: true, Lookback: false}
+}
+
+func TestBackendTimeCapabilities(t *testing.T) {
+	t.Parallel()
+
+	stub := &stubDispatcher{Base: dispatcher.Base{}, result: &qdata.Result{}}
+	retry := pipeline.RetryConfig{MaxAttempts: 2, Backoff: time.Second}
+	enabled := pipeline.WithBackendRetry(offsetDispatcher{stub}, retry, nil)
+	pipe := pipeline.New("metrics/offset", nil, enabled)
+	query := &qdata.Query{Modifier: &qdata.Modifier{Offset: durationpb.New(time.Minute)}}
+	_, err := pipe.Handle(t.Context(), query)
+	require.NoError(t, err)
+	_, err = pipeline.New("metrics/plain", nil, stub).Handle(t.Context(), query)
+	require.Equal(t, qerror.CodeInvalidArgument, qerror.CodeOf(err))
+
+	query.Modifier.Lookback = durationpb.New(time.Minute)
+	_, err = pipe.Handle(t.Context(), query)
+	require.Equal(t, qerror.CodeInvalidArgument, qerror.CodeOf(err))
+
+	query.Modifier = &qdata.Modifier{Offset: &durationpb.Duration{Seconds: 1, Nanos: -1}}
+	_, err = pipe.Handle(t.Context(), query)
+	require.Equal(t, qerror.CodeInvalidArgument, qerror.CodeOf(err))
 }

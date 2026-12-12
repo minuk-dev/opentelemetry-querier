@@ -103,6 +103,21 @@ func New(cfg Config) *Dispatcher {
 	}
 }
 
+// ValidateLogOptions checks whether a shard can return enough ordered candidates.
+func (d *Dispatcher) ValidateLogOptions(options *qdata.LogOptions) error {
+	limit := options.GetLimit()
+	if limit < 0 || limit > int64(d.cfg.Size) || d.cfg.MaxRecords > 0 && limit > int64(d.cfg.MaxRecords) {
+		return qerror.New(qerror.CodeInvalidArgument, "elasticsearchdispatcher: log limit exceeds backend bounds")
+	}
+
+	switch options.GetDirection() {
+	case "", "backward", "forward":
+		return nil
+	default:
+		return qerror.New(qerror.CodeInvalidArgument, "elasticsearchdispatcher: invalid log direction")
+	}
+}
+
 // Dispatch executes the query and returns a logs result.
 func (d *Dispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Result, error) {
 	body, err := d.buildBody(query)
@@ -177,9 +192,14 @@ func queryClause(query *qdata.Query) (map[string]any, error) {
 }
 
 // buildBody encodes the _search request body: the plan-derived query, bounded by
-// the query's time range on the configured time field, sorted newest-first and
+// the query's time range on the configured time field, sorted in the requested direction and
 // capped at the configured size.
 func (d *Dispatcher) buildBody(query *qdata.Query) ([]byte, error) {
+	err := qdata.ValidateQueryModifiers(query.GetModifier())
+	if err != nil {
+		return nil, qerror.New(qerror.CodeInvalidArgument, "elasticsearchdispatcher: %v", err)
+	}
+
 	filter, err := queryClause(query)
 	if err != nil {
 		return nil, err
@@ -194,10 +214,27 @@ func (d *Dispatcher) buildBody(query *qdata.Query) ([]byte, error) {
 	// unmapped_type keeps the sort from erroring when the time field is missing
 	// from an index in the pattern (ES treats an unmapped field as empty instead
 	// of failing the whole search).
-	sortField := map[string]any{"order": "desc", "unmapped_type": "date"}
+	options := query.GetLogOptions()
+
+	err = d.ValidateLogOptions(options)
+	if err != nil {
+		return nil, err
+	}
+
+	order := "desc"
+	if options.GetDirection() == "forward" {
+		order = "asc"
+	}
+
+	size := int64(d.cfg.Size)
+	if options.GetLimit() > 0 {
+		size = options.GetLimit()
+	}
+
+	sortField := map[string]any{"order": order, "unmapped_type": "date"}
 
 	body := map[string]any{
-		"size":  d.cfg.Size,
+		"size":  size,
 		"query": map[string]any{"bool": map[string]any{"must": must}},
 		"sort":  []any{map[string]any{d.cfg.TimeField: sortField}},
 	}
@@ -215,12 +252,23 @@ func (d *Dispatcher) buildBody(query *qdata.Query) ([]byte, error) {
 func timeRange(query *qdata.Query, timeField string) map[string]any {
 	bounds := map[string]any{}
 
-	if start := query.GetRange().GetStart(); start != nil && !start.AsTime().IsZero() {
-		bounds["gte"] = start.AsTime().UTC().Format(time.RFC3339Nano)
+	window := query.GetRange()
+	if start := window.GetStart(); start != nil {
+		key := "gte"
+		if window.GetStartExclusive() {
+			key = "gt"
+		}
+
+		bounds[key] = start.AsTime().UTC().Format(time.RFC3339Nano)
 	}
 
-	if end := query.GetRange().GetEnd(); end != nil && !end.AsTime().IsZero() {
-		bounds["lte"] = end.AsTime().UTC().Format(time.RFC3339Nano)
+	if end := window.GetEnd(); end != nil {
+		key := "lte"
+		if window.GetEndExclusive() {
+			key = "lt"
+		}
+
+		bounds[key] = end.AsTime().UTC().Format(time.RFC3339Nano)
 	}
 
 	if len(bounds) == 0 {

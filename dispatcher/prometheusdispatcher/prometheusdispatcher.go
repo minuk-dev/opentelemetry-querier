@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
 	qdatav1 "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
@@ -37,8 +35,6 @@ const (
 	floatBitSize = 64
 	// fullPrecision asks strconv to use the minimal digits round-tripping the value.
 	fullPrecision = -1
-	// sampleFields is the length of a Prometheus [timestamp, value] sample pair.
-	sampleFields = 2
 )
 
 // Config configures the upstream Prometheus.
@@ -88,6 +84,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.R
 	err := qdata.ValidateQueryTime(query)
 	if err != nil || query.GetContext() == qdata.ContextStreaming {
 		return nil, qerror.New(qerror.CodeInvalidArgument, "promdispatcher: invalid time context: %v", err)
+	}
+
+	if exclusiveBounds(query.GetRange()) {
+		return nil, qerror.New(qerror.CodeInvalidArgument, "prometheusdispatcher: exclusive bounds are unsupported")
 	}
 
 	promQL, err := queryText(query)
@@ -242,21 +242,19 @@ func (d *Dispatcher) parseResponse(body []byte) (*qdata.Result, error) {
 			return nil, qerror.New(qerror.CodeUnavailable, "promdispatcher: decode %s: %v", resp.Data.ResultType, err)
 		}
 
+		if samples == nil {
+			return nil, qerror.New(qerror.CodeUnavailable, "prometheusdispatcher: expected a metric result array")
+		}
+
 		err = d.checkSamples(samples)
 		if err != nil {
 			return nil, err
 		}
 
-		result.Data = &qdatav1.Result_Metrics{Metrics: samplesToMetrics(samples)}
+		return metricsResult(result, samples, resp.Data.ResultType, resp.Warnings)
 	default:
 		return nil, qerror.New(qerror.CodeUnavailable, "promdispatcher: unsupported result type %q", resp.Data.ResultType)
 	}
-
-	for _, warning := range resp.Warnings {
-		qdata.Warn(result, "upstream_warning", warning, "prometheus")
-	}
-
-	return result, nil
 }
 
 func (d *Dispatcher) checkSamples(samples []promSample) error {
@@ -283,7 +281,9 @@ func (d *Dispatcher) checkSamples(samples []promSample) error {
 	return nil
 }
 
-func samplesToMetrics(samples []promSample) *qdata.Metrics {
+func metricsResult(
+	result *qdata.Result, samples []promSample, resultType string, warnings []string,
+) (*qdata.Result, error) {
 	metrics := &qdata.Metrics{}
 
 	for _, sample := range samples {
@@ -310,46 +310,23 @@ func samplesToMetrics(samples []promSample) *qdata.Metrics {
 			qdata.AttrPutString(series.Attributes, key, value)
 		}
 
-		if len(sample.Value) == sampleFields {
-			if point := sampleToPoint(sample.Value); point != nil {
-				series.Points = append(series.Points, point)
-			}
+		points, decodeErr := dispatcher.DecodeMetricPoints(resultType, sample.Value, sample.Values)
+		if decodeErr != nil {
+			return nil, qerror.New(qerror.CodeUnavailable, "prometheusdispatcher: %v", decodeErr)
 		}
 
-		for _, pair := range sample.Values {
-			if point := sampleToPoint(pair); point != nil {
-				series.Points = append(series.Points, point)
-			}
-		}
-
+		series.Points = points
 		metrics.Series = append(metrics.Series, series)
 	}
 
-	return metrics
+	result.Data = &qdatav1.Result_Metrics{Metrics: metrics}
+	for _, warning := range warnings {
+		qdata.Warn(result, "upstream_warning", warning, "prometheus")
+	}
+
+	return result, nil
 }
 
-// sampleToPoint converts a [unixSeconds, "value"] pair into a MetricPoint.
-func sampleToPoint(pair []any) *qdata.MetricPoint {
-	if len(pair) != sampleFields {
-		return nil
-	}
-
-	seconds, ok := pair[0].(float64)
-	if !ok {
-		return nil
-	}
-
-	raw, ok := pair[1].(string)
-	if !ok {
-		return nil
-	}
-
-	parsed, err := strconv.ParseFloat(raw, floatBitSize)
-	if err != nil {
-		return nil
-	}
-
-	stamp := timestamppb.New(time.Unix(0, int64(seconds*nanosPerSecond)))
-
-	return &qdata.MetricPoint{Start: stamp, End: stamp, Value: qdata.Double(parsed), Exemplars: nil}
+func exclusiveBounds(window *qdata.TimeRange) bool {
+	return window.GetStartExclusive() || window.GetEndExclusive()
 }

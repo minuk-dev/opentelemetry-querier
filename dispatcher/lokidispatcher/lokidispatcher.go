@@ -47,14 +47,10 @@ const maxResponseBytes = 16 << 20
 const defaultRangeLookback = time.Hour
 
 const (
-	// nanosPerSecond converts between float seconds and Go nanos.
-	nanosPerSecond = 1e9
 	// floatBitSize is the bit size used for float parsing/formatting.
 	floatBitSize = 64
 	// fullPrecision asks strconv to use the minimal digits round-tripping the value.
 	fullPrecision = -1
-	// sampleFields is the length of a Loki metric [timestamp, value] sample pair.
-	sampleFields = 2
 	// entryFields is the length of a Loki stream [unixNano, line] entry pair.
 	entryFields = 2
 )
@@ -117,6 +113,11 @@ func New(cfg Config) *Dispatcher {
 		cfg:    cfg,
 		client: &http.Client{Timeout: cfg.Timeout},
 	}
+}
+
+// ValidateLogOptions checks the request against the same bounds used for dispatch.
+func (d *Dispatcher) ValidateLogOptions(options *qdata.LogOptions) error {
+	return d.applyLogOptions(options, make(url.Values))
 }
 
 // Dispatch executes the query and returns a logs (or metrics) result.
@@ -191,6 +192,11 @@ func (d *Dispatcher) readResponseBody(reader io.Reader) ([]byte, error) {
 // queryText renders the query's structured plan to LogQL. The plan is the query
 // (design note #10, Phase 3); a query without one is rejected.
 func queryText(query *qdata.Query) (string, error) {
+	err := qdata.ValidateQueryModifiers(query.GetModifier())
+	if err != nil {
+		return "", qerror.New(qerror.CodeInvalidArgument, "lokidispatcher: %v", err)
+	}
+
 	plan := query.GetPlan()
 	if plan == nil {
 		return "", qerror.New(qerror.CodeInvalidArgument, "lokidispatcher: query has no plan")
@@ -199,8 +205,16 @@ func queryText(query *qdata.Query) (string, error) {
 	return planToLogQL(plan)
 }
 
+func exclusiveBounds(window *qdata.TimeRange) bool {
+	return window.GetStartExclusive() || window.GetEndExclusive()
+}
+
 // buildRequest picks the instant vs range endpoint and encodes the form.
 func (d *Dispatcher) buildRequest(query *qdata.Query, logQL string) (string, url.Values, error) {
+	if exclusiveBounds(query.GetRange()) {
+		return "", nil, qerror.New(qerror.CodeInvalidArgument, "lokidispatcher: exclusive bounds are unsupported")
+	}
+
 	base := strings.TrimRight(d.cfg.Endpoint, "/")
 	form := url.Values{}
 	form.Set("query", logQL)
@@ -440,6 +454,10 @@ func (d *Dispatcher) metricsResult(raw json.RawMessage, resultType string) (*qda
 		return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: decode %s: %v", resultType, err)
 	}
 
+	if samples == nil {
+		return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: expected a metric result array")
+	}
+
 	err = d.checkSamples(samples)
 	if err != nil {
 		return nil, err
@@ -463,18 +481,12 @@ func (d *Dispatcher) metricsResult(raw json.RawMessage, resultType string) (*qda
 			qdata.AttrPutString(series.Attributes, key, value)
 		}
 
-		if len(sample.Value) == sampleFields {
-			if point := sampleToPoint(sample.Value); point != nil {
-				series.Points = append(series.Points, point)
-			}
+		points, decodeErr := dispatcher.DecodeMetricPoints(resultType, sample.Value, sample.Values)
+		if decodeErr != nil {
+			return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: %v", decodeErr)
 		}
 
-		for _, pair := range sample.Values {
-			if point := sampleToPoint(pair); point != nil {
-				series.Points = append(series.Points, point)
-			}
-		}
-
+		series.Points = points
 		metrics.Series = append(metrics.Series, series)
 	}
 
@@ -499,32 +511,6 @@ func (d *Dispatcher) checkSamples(samples []lokiMetric) error {
 	}
 
 	return nil
-}
-
-// sampleToPoint converts a [unixSeconds, "value"] pair into a MetricPoint.
-func sampleToPoint(pair []any) *qdata.MetricPoint {
-	if len(pair) != sampleFields {
-		return nil
-	}
-
-	seconds, ok := pair[0].(float64)
-	if !ok {
-		return nil
-	}
-
-	raw, ok := pair[1].(string)
-	if !ok {
-		return nil
-	}
-
-	parsed, err := strconv.ParseFloat(raw, floatBitSize)
-	if err != nil {
-		return nil
-	}
-
-	stamp := timestamppb.New(time.Unix(0, int64(seconds*nanosPerSecond)))
-
-	return &qdata.MetricPoint{Start: stamp, End: stamp, Value: qdata.Double(parsed), Exemplars: nil}
 }
 
 func (d *Dispatcher) applyLogOptions(options *qdata.LogOptions, form url.Values) error {

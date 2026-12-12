@@ -116,6 +116,12 @@ native acceptors and dispatchers. Spans and profiles exist in `qdata` but have n
 native dispatcher. Backend language and response support is partial; consult
 each component README for its supported subset.
 
+## Sharded backends
+
+Use the [shard connector](connector/shardconnector/README.md) to route a query by label
+or query multiple partitions of the same signal. The [two-shard example](examples/sharded/config.yaml)
+connects a single Prometheus endpoint to two independent storage pipelines.
+
 ## License
 
 [Apache License 2.0](LICENSE).
