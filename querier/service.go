@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"time"
 
 	"github.com/minuk-dev/opentelemetry-querier/acceptor"
 	"github.com/minuk-dev/opentelemetry-querier/component"
@@ -36,6 +38,7 @@ var (
 // Service is a fully assembled, runnable querier: a set of pipelines and the
 // acceptors that feed them.
 type Service struct {
+	startFailed    bool
 	stopTelemetry  func(context.Context) error
 	concurrency    *pipeline.Concurrency
 	quota          *sharedQuota
@@ -64,6 +67,7 @@ func (h host) GetComponent(kind, name string) any {
 // Each named pipeline owns exactly one lifecycle, even when targets are shared.
 func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Service, error) {
 	svc := &Service{
+		startFailed:    false,
 		stopTelemetry:  nil,
 		concurrency:    nil,
 		quota:          nil,
@@ -123,32 +127,47 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 
 // Start starts extensions, pipelines, then acceptors.
 func (svc *Service) Start(ctx context.Context) error {
-	for _, id := range svc.extensionOrder {
-		err := svc.host[id].Start(ctx, svc.host)
-		if err != nil {
-			return fmt.Errorf("querier: start extension %q: %w", id, err)
-		}
+	if svc.startFailed {
+		return errRestartFailedService
 	}
 
-	for _, pipe := range svc.pipelines {
-		err := pipe.Start(ctx, svc.host)
-		if err != nil {
-			return fmt.Errorf("querier: start pipeline %q: %w", pipe.Name, err)
+	var started []component.Component
+
+	start := func(part component.Component) error {
+		if ctx.Err() != nil {
+			return svc.rollback(ctx, started, ctx.Err())
 		}
+
+		err := part.Start(ctx, svc.host)
+		if err != nil {
+			return svc.rollback(ctx, started, err)
+		}
+
+		started = append(started, part)
+
+		return nil
 	}
 
-	for _, acc := range svc.acceptors {
-		err := acc.Start(ctx, svc.host)
-		if err != nil {
-			return fmt.Errorf("querier: start acceptor: %w", err)
-		}
+	err := svc.startComponents(start)
+	if err != nil {
+		return err
+	}
+
+	if ctx.Err() != nil {
+		return svc.rollback(ctx, started, ctx.Err())
 	}
 
 	return nil
 }
 
+var errRestartFailedService = errors.New("querier: rebuild service after failed startup")
+
 // Shutdown stops acceptors, pipelines, then extensions.
 func (svc *Service) Shutdown(ctx context.Context) error {
+	if svc.startFailed {
+		return nil
+	}
+
 	var errs []error
 
 	for _, acc := range svc.acceptors {
@@ -176,6 +195,56 @@ func (svc *Service) Shutdown(ctx context.Context) error {
 		}
 	}
 
+	return errors.Join(append(errs, svc.shutdownResources(ctx))...)
+}
+
+func (svc *Service) startComponents(start func(component.Component) error) error {
+	for _, id := range svc.extensionOrder {
+		err := start(svc.host[id])
+		if err != nil {
+			return fmt.Errorf("querier: start extension %q: %w", id, err)
+		}
+	}
+
+	for _, pipe := range svc.pipelines {
+		err := start(pipe)
+		if err != nil {
+			return fmt.Errorf("querier: start pipeline %q: %w", pipe.Name, err)
+		}
+	}
+
+	for _, acc := range svc.acceptors {
+		err := start(acc)
+		if err != nil {
+			return fmt.Errorf("querier: start acceptor: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func (svc *Service) rollback(ctx context.Context, started []component.Component, cause error) error {
+	svc.startFailed = true
+
+	const timeout = 10 * time.Second
+
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+
+	failures := []error{cause}
+
+	for _, part := range slices.Backward(started) {
+		err := part.Shutdown(cleanup)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("rollback %T: %w", part, err))
+		}
+	}
+
+	return errors.Join(append(failures, svc.shutdownResources(cleanup))...)
+}
+
+func (svc *Service) shutdownResources(ctx context.Context) error {
+	var errs []error
 	if svc.stopTelemetry != nil {
 		errs = append(errs, svc.stopTelemetry(ctx))
 	}
