@@ -19,6 +19,8 @@ use (
 	./extension/bearertokenauthextension
 	./extension/basicauthextension
 	./extension/jwtauthextension
+	./extension/oauthauthextension
+	./processor/scopeauthzprocessor
 	./gen
 	./pipeline
 	./processor
