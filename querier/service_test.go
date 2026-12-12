@@ -70,7 +70,11 @@ func recordingConnFactory(captured *map[qdata.Signal]pipeline.Handler) connector
 
 // pipe builds a PipelineConfig terminated by terminal, fed by acceptors.
 func pipe(terminal string, acceptors ...string) querier.PipelineConfig {
-	return querier.PipelineConfig{QueryTimeout: 0, Acceptors: acceptors, Processors: nil, Dispatchers: []string{terminal}}
+	var budget pipeline.CostBudget
+
+	return querier.PipelineConfig{
+		QueryBudget: budget, QueryTimeout: 0, Acceptors: acceptors, Processors: nil, Dispatchers: []string{terminal},
+	}
 }
 
 func buildInfo() component.BuildInfo { return component.BuildInfo{Command: "test", Version: "test"} }
@@ -188,7 +192,9 @@ func TestBuildRejectsNamedSecurityDependency(t *testing.T) {
 		Service: querier.ServiceConfig{
 			BackendBreakers: nil, BackendRetries: nil,
 			Extensions: nil, Pipelines: map[string]querier.PipelineConfig{
-				"metrics/private": {QueryTimeout: 0, Acceptors: []string{"otqp"}, Processors: []string{"consumer/tenant-quota"},
+				"metrics/private": {QueryTimeout: 0,
+					QueryBudget: pipeline.CostBudget{MaxRange: 0, MaxPoints: 0, MaxPlanNodes: 0},
+					Acceptors:   []string{"otqp"}, Processors: []string{"consumer/tenant-quota"},
 					Dispatchers: []string{"prometheus"}},
 			}},
 	}
@@ -269,6 +275,7 @@ func TestBuildBindsEnabledServerAuthenticator(t *testing.T) {
 func serverAuthenticatorFactories(handler *pipeline.Handler) querier.Factories {
 	input := component.MustNewType("input")
 	verify := component.MustNewType("verify")
+
 	return querier.Factories{
 		Acceptors: map[component.Type]acceptor.Factory{
 			input: acceptor.NewFactory(input, emptyDefault, func(

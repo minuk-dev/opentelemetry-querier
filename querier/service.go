@@ -205,6 +205,7 @@ func (svc *Service) buildLeafPipelines(factories Factories, cfg *Config, built m
 
 		built[name] = pipeline.New(name, procs, disp)
 		built[name].Timeout = pipelineCfg.QueryTimeout
+		built[name].Cost = pipelineCfg.QueryBudget
 	}
 
 	return nil
@@ -283,6 +284,7 @@ func (svc *Service) buildConnectorPipelines(
 
 		built[name] = pipeline.New(name, procs, conn)
 		built[name].Timeout = pipelineCfg.QueryTimeout
+		built[name].Cost = pipelineCfg.QueryBudget
 	}
 
 	return nil
