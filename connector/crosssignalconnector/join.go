@@ -18,13 +18,10 @@ const (
 	metricNameColumn  = "__name__"
 	metricValueColumn = "value"
 	logBodyColumn     = "body"
-	// keyDelim separates a join key's column values into a tuple, chosen to not
-	// appear in label values.
-	keyDelim    = "\x00"
-	floatFmt    = -1
-	floatBit    = 64
-	decimalBase = 10
-	maxJoinRows = 10_000
+	floatFmt          = -1
+	floatBit          = 64
+	decimalBase       = 10
+	maxJoinRows       = 10_000
 )
 
 // resultToTable normalizes a single-signal backend Result into a relational
@@ -442,7 +439,7 @@ func sharedColumns(left, right *qdata.Table) []string {
 // false when the row lacks a key column or a value that cannot be stringified,
 // so such a row never matches.
 func keyTuple(row map[string]*qdata.Value, keys []string) (string, bool) {
-	parts := make([]string, 0, len(keys))
+	var tuple strings.Builder
 
 	for _, key := range keys {
 		value, ok := row[key]
@@ -455,10 +452,13 @@ func keyTuple(row map[string]*qdata.Value, keys []string) (string, bool) {
 			return "", false
 		}
 
-		parts = append(parts, text)
+		// Prefix byte lengths so embedded separators cannot move column boundaries.
+		tuple.WriteString(strconv.Itoa(len(text)))
+		tuple.WriteByte(':')
+		tuple.WriteString(text)
 	}
 
-	return strings.Join(parts, keyDelim), true
+	return tuple.String(), true
 }
 
 func rowMap(row *qdata.Row) map[string]*qdata.Value {
