@@ -92,35 +92,45 @@ func (a *Acceptor) HTTPListenAddr() string { return a.httpAddr }
 
 // Start binds the configured listeners and serves in the background.
 func (a *Acceptor) Start(ctx context.Context, _ component.Host) error {
-	var listenConfig net.ListenConfig
+	var (
+		listenConfig               net.ListenConfig
+		grpcListener, httpListener net.Listener
+		err                        error
+	)
 
 	if a.cfg.GRPCEndpoint != "" {
-		listener, err := listenConfig.Listen(ctx, "tcp", a.cfg.GRPCEndpoint)
+		grpcListener, err = listenConfig.Listen(ctx, "tcp", a.cfg.GRPCEndpoint)
 		if err != nil {
 			return fmt.Errorf("otqp: listen grpc %s: %w", a.cfg.GRPCEndpoint, err)
 		}
-
-		a.grpcAddr = listener.Addr().String()
-		a.grpcServer = grpc.NewServer()
-		otqpv1.RegisterQueryServiceServer(a.grpcServer, &grpcService{
-			UnimplementedQueryServiceServer: otqpv1.UnimplementedQueryServiceServer{},
-			handler:                         a.handler,
-		})
-
-		go func() { _ = a.grpcServer.Serve(listener) }()
 	}
 
 	if a.cfg.HTTPEndpoint != "" {
-		a.httpServer = a.newHTTPServer()
-
-		listener, err := listenConfig.Listen(ctx, "tcp", a.cfg.HTTPEndpoint)
+		httpListener, err = listenConfig.Listen(ctx, "tcp", a.cfg.HTTPEndpoint)
 		if err != nil {
+			if grpcListener != nil {
+				err = errors.Join(err, grpcListener.Close())
+			}
+
 			return fmt.Errorf("otqp: listen http %s: %w", a.cfg.HTTPEndpoint, err)
 		}
+	}
+	// Publish addresses and start serving only once every bind succeeded.
+	if grpcListener != nil {
+		a.grpcAddr = grpcListener.Addr().String()
+		a.grpcServer = grpc.NewServer()
+		otqpv1.RegisterQueryServiceServer(a.grpcServer, &grpcService{
+			UnimplementedQueryServiceServer: otqpv1.UnimplementedQueryServiceServer{}, handler: a.handler,
+		})
 
-		a.httpAddr = listener.Addr().String()
+		go func() { _ = a.grpcServer.Serve(grpcListener) }()
+	}
 
-		go func() { _ = a.httpServer.Serve(listener) }()
+	if httpListener != nil {
+		a.httpServer = a.newHTTPServer()
+		a.httpAddr = httpListener.Addr().String()
+
+		go func() { _ = a.httpServer.Serve(httpListener) }()
 	}
 
 	return nil
