@@ -25,7 +25,7 @@ type Concurrency struct {
 	mu      sync.Mutex
 	active  map[string]int
 	waiting int
-	changed chan struct{}
+	changed map[string]chan struct{}
 }
 
 type tenantSlotKey struct{}
@@ -48,7 +48,7 @@ func NewConcurrency(cfg ConcurrencyConfig) (*Concurrency, error) {
 	}
 
 	return &Concurrency{
-		cfg: cfg, mu: sync.Mutex{}, active: make(map[string]int), waiting: 0, changed: make(chan struct{}),
+		cfg: cfg, mu: sync.Mutex{}, active: make(map[string]int), waiting: 0, changed: make(map[string]chan struct{}),
 	}, nil
 }
 
@@ -169,7 +169,7 @@ func (c *Concurrency) acquireSlot(ctx context.Context, key string, limit int) (f
 			queued = true
 		}
 
-		changed := c.changed
+		changed := c.notificationLocked(key)
 		c.mu.Unlock()
 
 		select {
@@ -188,6 +188,17 @@ func (c *Concurrency) release(key string) {
 		delete(c.active, key)
 	}
 
-	close(c.changed)
-	c.changed = make(chan struct{})
+	if changed := c.changed[key]; changed != nil {
+		delete(c.changed, key)
+		close(changed)
+	}
+}
+
+// The caller holds c.mu. A release only wakes contenders for this key.
+func (c *Concurrency) notificationLocked(key string) <-chan struct{} {
+	if c.changed[key] == nil {
+		c.changed[key] = make(chan struct{})
+	}
+
+	return c.changed[key]
 }

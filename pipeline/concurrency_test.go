@@ -3,6 +3,7 @@ package pipeline //nolint:testpackage // Uses queue state to synchronize the can
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
@@ -52,4 +53,43 @@ func TestConcurrencyQueue(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("queued query did not cancel")
 	}
+}
+
+func TestQueueWakeupIsolation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		limiter, err := NewConcurrency(ConcurrencyConfig{PerTenant: 1, Backends: nil, QueueSize: 1})
+		require.NoError(t, err)
+		release, err := limiter.acquire(t.Context(), "a", 1)
+		require.NoError(t, err)
+
+		done := make(chan error, 1)
+
+		go func() {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+
+			_, waitErr := limiter.acquire(ctx, "a", 1)
+			done <- waitErr
+		}()
+
+		synctest.Wait()
+
+		notification := limiter.changed["a"]
+		require.NotNil(t, notification)
+		free, err := limiter.acquire(t.Context(), "b", 1)
+		require.NoError(t, err)
+		free()
+		synctest.Wait()
+		require.Equal(t, notification, limiter.changed["a"])
+		time.Sleep(time.Second)
+		require.Equal(t, qerror.CodeDeadlineExceeded, qerror.CodeOf(<-done))
+		require.Zero(t, limiter.waiting)
+		release()
+		require.Empty(t, limiter.changed)
+		again, err := limiter.acquire(t.Context(), "a", 1)
+		require.NoError(t, err)
+		again()
+		require.Empty(t, limiter.active)
+	})
 }
