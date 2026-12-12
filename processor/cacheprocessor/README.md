@@ -28,7 +28,11 @@ connector's leaf pipelines so each target runs its own authentication and policy
 
 Both `ttl` and `max_bytes` must be positive. The byte budget counts encoded result
 payloads and their keys. The least recently used entries are evicted to make
-room. Configure a trusted tenant source. Requests without a resolved tenant,
+room. Optionally set `max_entry_bytes` to cap a single encoded payload.
+Larger responses are returned without caching, avoiding repeated decoding
+of large entries and eviction of small hot entries. Zero uses the total
+budget. Each caller still receives an isolated response.
+Configure a trusted tenant source. Requests without a resolved tenant,
 queries evaluated at the implicit current time, and streaming queries bypass the
 cache. Oversized results, failures, and known partial search results are skipped.
 
@@ -55,3 +59,11 @@ tenant, and verified groups, roles and scopes. Authorization runs before
 each lookup and every result processor runs for hits and misses. A policy
 change that rewrites the query changes the key. Implicit current-time
 queries continue to bypass the cache.
+
+Large single-point metric vectors with numeric samples and string labels can
+use an immutable scalar snapshot. Admission checks that reconstruction is
+protobuf-equivalent, including unknown fields. Other shapes use protobuf
+bytes. A snapshot is charged at least the encoded size and includes its
+array storage and copied strings. Each hit builds caller-owned messages.
+This trades extra work during admission for fewer allocations on repeat reads.
+Benchmark with `go test -bench VectorHit -benchmem` in this module.
