@@ -40,6 +40,7 @@ var (
 // untyped tree and then structurally decoding it with mapstructure, so keys use
 // mapstructure tags (snake_case) throughout.
 type Config struct {
+	Extensions  map[string]map[string]any `mapstructure:"extensions"`
 	Acceptors   map[string]map[string]any `mapstructure:"acceptors"`
 	Processors  map[string]map[string]any `mapstructure:"processors"`
 	Dispatchers map[string]map[string]any `mapstructure:"dispatchers"`
@@ -52,6 +53,7 @@ type Config struct {
 // the opentelemetry-collector. The type token names the signal the pipeline
 // carries (metrics/logs/traces/profiles).
 type ServiceConfig struct {
+	Extensions      []string                          `mapstructure:"extensions"`
 	BackendBreakers map[string]pipeline.CircuitConfig `mapstructure:"backend_circuit_breakers"`
 	BackendRetries  map[string]pipeline.RetryConfig   `mapstructure:"backend_retries"`
 	Pipelines       map[string]PipelineConfig         `mapstructure:"pipelines"`
@@ -80,11 +82,12 @@ func LoadConfig(path string) (*Config, error) {
 	}
 
 	cfg := &Config{
+		Extensions:  nil,
 		Acceptors:   nil,
 		Processors:  nil,
 		Dispatchers: nil,
 		Connectors:  nil,
-		Service:     ServiceConfig{BackendBreakers: nil, BackendRetries: nil, Pipelines: nil},
+		Service:     ServiceConfig{Extensions: nil, BackendBreakers: nil, BackendRetries: nil, Pipelines: nil},
 	}
 
 	err = decodeStrict(tree, cfg)
