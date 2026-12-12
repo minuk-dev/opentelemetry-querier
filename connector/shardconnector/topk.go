@@ -5,6 +5,8 @@ import (
 	"container/heap"
 	"slices"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 )
 
@@ -46,14 +48,31 @@ func (c *candidates) Pop() any {
 	return item
 }
 
-func (c *candidates) offer(item candidate, limit int) {
-	if limit == 0 {
+// A winning point must not keep an entire backend vector alive. Reuse a
+// detached header for the same series across all its evaluation timestamps.
+type rankingSource struct {
+	input  *qdata.MetricSeries
+	header *qdata.MetricSeries
+}
+
+func (c *candidates) offer(source *rankingSource, point *qdata.MetricPoint, ordinal, limit int) {
+	item := candidate{series: nil, point: point, ordinal: ordinal}
+	if limit == 0 || len(*c) == limit && rank(item, (*c)[0]) >= 0 {
 		return
 	}
 
+	if source.header == nil {
+		source.header = &qdata.MetricSeries{
+			Name: source.input.GetName(), Type: source.input.GetType(), Attributes: proto.CloneOf(source.input.GetAttributes()),
+		}
+	}
+
+	item.series = source.header
+
+	item.point = proto.CloneOf(point)
 	if len(*c) < limit {
 		heap.Push(c, item)
-	} else if rank(item, (*c)[0]) < 0 {
+	} else {
 		(*c)[0] = item
 		heap.Fix(c, 0)
 	}

@@ -8,42 +8,78 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-func combine(ctx context.Context, signal qdata.Signal, options *qdata.LogOptions,
-	parts []*qdata.Result, reductions []*qdata.Aggregate) (*qdata.Result, error) {
-	out := &qdata.Result{Signal: signal}
+type resultMerger struct {
+	out    *qdata.Result
+	logs   []*qdata.Result
+	series []*qdata.MetricSeries
+	first  *reduction
+	outer  []*qdata.Aggregate
+}
 
-	for _, part := range parts {
-		for _, note := range part.GetFeedback().GetNotifications() {
-			qdata.Notify(out, note.GetSeverity(), note.GetCode(), note.GetMessage(), note.GetSource())
-		}
+func newMerger(signal qdata.Signal, aggregates []*qdata.Aggregate) *resultMerger {
+	merger := new(resultMerger)
+
+	merger.out = &qdata.Result{Signal: signal}
+	if len(aggregates) > 0 {
+		merger.first = newReduction(aggregates[0])
+		merger.outer = aggregates[1:]
 	}
 
-	if signal == qdata.SignalLogs {
-		logs := mergeLogs(parts, options)
+	return merger
+}
 
-		out.Data = &pb.Result_Logs{Logs: logs}
-
-		return out, nil
+func (m *resultMerger) add(ctx context.Context, part *qdata.Result) error {
+	for _, note := range part.GetFeedback().GetNotifications() {
+		qdata.Notify(m.out, note.GetSeverity(), note.GetCode(), note.GetMessage(), note.GetSource())
 	}
 
-	metrics := new(qdata.Metrics)
-
-	for _, part := range parts {
-		metrics.Series = append(metrics.Series, part.GetMetrics().GetSeries()...)
+	if m.first != nil {
+		return m.first.add(ctx, part.GetMetrics().GetSeries())
 	}
 
-	for _, agg := range reductions {
-		series, err := reduce(ctx, metrics.GetSeries(), agg)
+	if m.out.GetSignal() == qdata.SignalLogs {
+		m.logs = append(m.logs, part)
+	} else {
+		m.series = append(m.series, part.GetMetrics().GetSeries()...)
+	}
+
+	return nil
+}
+
+func (m *resultMerger) finish(ctx context.Context, options *qdata.LogOptions) (*qdata.Result, error) {
+	if m.out.GetSignal() == qdata.SignalLogs {
+		m.out.Data = &pb.Result_Logs{Logs: mergeLogs(m.logs, options)}
+
+		return m.out, nil
+	}
+
+	if m.first != nil {
+		series, err := m.first.finish(ctx)
 		if err != nil {
 			return nil, err
 		}
 
-		metrics.Series = series
+		m.series = series
+		m.first = nil
 	}
 
-	out.Data = &pb.Result_Metrics{Metrics: metrics}
+	for _, agg := range m.outer {
+		next := newReduction(agg)
 
-	return out, nil
+		err := next.add(ctx, m.series)
+		if err != nil {
+			return nil, err
+		}
+
+		m.series, err = next.finish(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	m.out.Data = &pb.Result_Metrics{Metrics: &qdata.Metrics{Series: m.series}}
+
+	return m.out, nil
 }
 
 func invalidResult() error {

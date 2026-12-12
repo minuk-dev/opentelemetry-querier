@@ -272,3 +272,45 @@ func TestGroupingDoesNotMutateSource(t *testing.T) {
 		require.Equal(t, want, value.GetStringValue())
 	}
 }
+
+func TestDefaultLogDirectionBeforeLimiting(t *testing.T) {
+	t.Parallel()
+
+	cfg := config(t)
+	cfg.Strategy.Routes = map[string]string{"seoul": "logs/a", "busan": "logs/b"}
+	// This backend is configured to select the oldest entry by default.
+	leaf := func(oldest, newest int64) pipeline.HandlerFunc {
+		return func(_ context.Context, child *qdata.Query) (*qdata.Result, error) {
+			second := oldest
+			if child.GetLogOptions().GetDirection() == "backward" {
+				second = newest
+			}
+
+			stamp := timestamppb.New(time.Unix(second, 0))
+			row := &qdata.LogRecord{Start: stamp, End: stamp}
+
+			return &qdata.Result{
+				Signal: qdata.SignalLogs, Data: &pb.Result_Logs{Logs: &qdata.Logs{Records: []*qdata.LogRecord{row}}},
+			}, nil
+		}
+	}
+
+	worker := build(t, shardconnector.NewFactory(), cfg, map[string]pipeline.Handler{
+		"logs/a": leaf(1, 8), "logs/b": leaf(2, 7),
+	})
+
+	for _, test := range []struct {
+		filter *qdata.Predicate
+		want   int64
+	}{
+		{nil, 8}, {match("seoul", qdata.MatchEqual), 1},
+	} {
+		query := &qdata.Query{Plan: qdata.Plan(qdata.SelectNode(qdata.SignalLogs, test.filter)),
+			LogOptions: &qdata.LogOptions{Limit: 1}}
+		result, err := worker.Dispatch(t.Context(), query)
+		require.NoError(t, err)
+		require.Len(t, result.GetLogs().GetRecords(), 1)
+		require.Equal(t, test.want, result.GetLogs().GetRecords()[0].GetStart().GetSeconds())
+		require.Empty(t, query.GetLogOptions().GetDirection())
+	}
+}
