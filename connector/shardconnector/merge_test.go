@@ -314,3 +314,41 @@ func TestDefaultLogDirectionBeforeLimiting(t *testing.T) {
 		require.Empty(t, query.GetLogOptions().GetDirection())
 	}
 }
+
+func TestLogTieUsesTargetOrder(t *testing.T) {
+	t.Parallel()
+	cfg := config(t)
+	cfg.Strategy.Routes = map[string]string{"seoul": "logs/a", "busan": "logs/b"}
+	cfg.Parallelism = 2
+	ready := make(chan struct{})
+	leaf := func(name string) pipeline.HandlerFunc {
+		return func(ctx context.Context, _ *qdata.Query) (*qdata.Result, error) {
+			if name == "a" {
+				select {
+				case <-ready:
+				case <-ctx.Done():
+					return nil, qerror.UpstreamTransportError(ctx.Err())
+				}
+			} else {
+				close(ready)
+			}
+
+			row := &qdata.LogRecord{Start: timestamppb.New(time.Unix(7, 0)), Body: qdata.Str(name)}
+
+			return &qdata.Result{Signal: qdata.SignalLogs,
+				Data: &pb.Result_Logs{Logs: &qdata.Logs{Records: []*qdata.LogRecord{row}}}}, nil
+		}
+	}
+	worker := build(t, shardconnector.NewFactory(), cfg,
+		map[string]pipeline.Handler{"logs/a": leaf("a"), "logs/b": leaf("b")})
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	query := &qdata.Query{Plan: qdata.Plan(qdata.SelectNode(qdata.SignalLogs, nil)),
+		LogOptions: &qdata.LogOptions{Limit: 1}}
+	result, err := worker.Dispatch(ctx, query)
+	require.NoError(t, err)
+	require.Len(t, result.GetLogs().GetRecords(), 1)
+	require.Equal(t, "a", result.GetLogs().GetRecords()[0].GetBody().GetStringValue())
+}

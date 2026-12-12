@@ -1,48 +1,120 @@
 package shardconnector
 
 import (
+	"cmp"
+	"container/heap"
+	"context"
 	"slices"
+
+	"github.com/minuk-dev/opentelemetry-querier/qerror"
 
 	pb "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"google.golang.org/protobuf/proto"
 )
 
-func mergeLogs(parts []*qdata.Result, options *qdata.LogOptions) *qdata.Logs {
-	logs := new(qdata.Logs)
-	completeMetadata := true
+type logCandidate struct {
+	record  *qdata.LogRecord
+	ordinal int
+}
 
-	for _, part := range parts {
-		meta := part.GetLogs().GetSearchMetadata()
-		logs.Records = append(logs.Records, part.GetLogs().GetRecords()...)
+// Responses arrive here in target order. An ordinal breaks timestamp ties
+// by target and original row order even when the input streams are unsorted.
+type logSelection struct {
+	options    *qdata.LogOptions
+	logs       qdata.Logs
+	incomplete bool
+	seen       int
+	best       []logCandidate
+}
 
-		if meta == nil {
-			completeMetadata = false
-		} else {
-			mergeSearchMetadata(logs, meta)
+func (s *logSelection) Len() int           { return len(s.best) }
+func (s *logSelection) Less(i, j int) bool { return s.rank(s.best[i], s.best[j]) > 0 }
+func (s *logSelection) Swap(i, j int)      { s.best[i], s.best[j] = s.best[j], s.best[i] }
+func (s *logSelection) Push(v any)         { item, _ := v.(logCandidate); s.best = append(s.best, item) }
+func (s *logSelection) Pop() any {
+	last := s.Len() - 1
+	item := s.best[last]
+	clear(s.best[last:])
+	s.best = s.best[:last]
+
+	return item
+}
+
+func (s *logSelection) add(ctx context.Context, part *qdata.Logs) error {
+	if part.GetSearchMetadata() == nil {
+		s.incomplete = true
+		s.logs.SearchMetadata = nil
+	} else if !s.incomplete {
+		mergeSearchMetadata(&s.logs, part.GetSearchMetadata())
+	}
+
+	if s.options.GetLimit() <= 0 {
+		s.logs.Records = append(s.logs.Records, part.GetRecords()...)
+
+		return nil
+	}
+
+	for _, row := range part.GetRecords() {
+		if ctx.Err() != nil {
+			return qerror.UpstreamTransportError(ctx.Err())
 		}
+
+		s.offer(logCandidate{record: row, ordinal: s.seen})
+		s.seen++
 	}
 
-	// A total from a subset of shards cannot describe the combined result.
-	if !completeMetadata {
-		logs.SearchMetadata = nil
+	return nil
+}
+
+func (s *logSelection) compare(a, b *qdata.LogRecord) int {
+	order := a.GetStart().AsTime().Compare(b.GetStart().AsTime())
+	if s.options.GetDirection() == "forward" {
+		return order
 	}
 
-	slices.SortStableFunc(logs.Records, func(left, right *qdata.LogRecord) int {
-		order := left.GetStart().AsTime().Compare(right.GetStart().AsTime())
-		if options.GetDirection() == "forward" {
-			return order
+	return -order
+}
+
+func (s *logSelection) rank(a, b logCandidate) int {
+	if order := s.compare(a.record, b.record); order != 0 {
+		return order
+	}
+
+	return cmp.Compare(a.ordinal, b.ordinal)
+}
+
+// Keep the worst candidate at the root. Detach admitted rows from any
+// shared backing arrays in the backend response before releasing it.
+func (s *logSelection) offer(item logCandidate) {
+	full := int64(len(s.best)) == s.options.GetLimit()
+	if full && s.rank(item, s.best[0]) >= 0 {
+		return
+	}
+
+	item.record = proto.CloneOf(item.record)
+	if full {
+		s.best[0] = item
+		heap.Fix(s, 0)
+	} else {
+		heap.Push(s, item)
+	}
+}
+
+func (s *logSelection) finish() *qdata.Logs {
+	if s.options.GetLimit() <= 0 {
+		slices.SortStableFunc(s.logs.Records, s.compare)
+	} else {
+		slices.SortFunc(s.best, s.rank)
+
+		for _, item := range s.best {
+			s.logs.Records = append(s.logs.Records, item.record)
 		}
 
-		return -order
-	})
-
-	if limit := options.GetLimit(); limit > 0 && limit < int64(len(logs.Records)) {
-		clear(logs.Records[limit:])
-		logs.Records = logs.Records[:limit]
+		s.best = nil
 	}
 
-	return logs
+	return &s.logs
 }
 
 func mergeSearchMetadata(logs *qdata.Logs, part *pb.SearchMetadata) {

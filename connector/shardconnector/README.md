@@ -106,3 +106,10 @@ step, then ranks the combined counts. Empty shards contribute no rows.
 Input byte and item budgets apply to returned partials. Raw `sum` and
 `avg` retain global evaluation for numeric stability and correct weighting.
 Single-target routes always send the original query.
+
+
+With a positive log limit K, the coordinator keeps up to K detached candidates
+outside the active response window. Equal timestamps preserve target and input
+order. Rejected candidates still count towards input budgets. Search metadata
+covers all targets, including those with no winning records. Without a limit,
+the coordinator retains and sorts the full output.
