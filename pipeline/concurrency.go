@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -25,7 +26,7 @@ type Concurrency struct {
 	mu      sync.Mutex
 	active  map[string]int
 	waiting int
-	changed map[string]chan struct{}
+	queues  map[string]*list.List
 }
 
 type tenantSlotKey struct{}
@@ -48,7 +49,7 @@ func NewConcurrency(cfg ConcurrencyConfig) (*Concurrency, error) {
 	}
 
 	return &Concurrency{
-		cfg: cfg, mu: sync.Mutex{}, active: make(map[string]int), waiting: 0, changed: make(map[string]chan struct{}),
+		cfg: cfg, mu: sync.Mutex{}, active: make(map[string]int), waiting: 0, queues: make(map[string]*list.List),
 	}, nil
 }
 
@@ -134,48 +135,72 @@ func (c *Concurrency) acquire(ctx context.Context, key string, limit int) (func(
 }
 
 func (c *Concurrency) acquireSlot(ctx context.Context, key string, limit int) (func(), error) {
-	queued := false
-
-	for {
-		c.mu.Lock()
-		if ctx.Err() != nil {
-			if queued {
-				c.waiting--
-			}
-			c.mu.Unlock()
-
-			return nil, admissionContextError(ctx)
-		}
-
-		if c.active[key] < limit {
-			if queued {
-				c.waiting--
-			}
-
-			c.active[key]++
-			c.mu.Unlock()
-
-			return func() { c.release(key) }, nil
-		}
-
-		if !queued {
-			if c.waiting == c.cfg.QueueSize {
-				c.mu.Unlock()
-
-				return nil, qerror.New(qerror.CodeResourceExhausted, "query concurrency queue is full")
-			}
-
-			c.waiting++
-			queued = true
-		}
-
-		changed := c.notificationLocked(key)
+	c.mu.Lock()
+	if ctx.Err() != nil {
 		c.mu.Unlock()
 
-		select {
-		case <-changed:
-		case <-ctx.Done():
-		}
+		return nil, admissionContextError(ctx)
+	}
+
+	if c.active[key] < limit {
+		c.active[key]++
+		c.mu.Unlock()
+
+		return func() { c.release(key) }, nil
+	}
+
+	if c.waiting == c.cfg.QueueSize {
+		c.mu.Unlock()
+
+		return nil, qerror.New(qerror.CodeResourceExhausted, "query concurrency queue is full")
+	}
+
+	queue := c.queues[key]
+	if queue == nil {
+		queue = list.New()
+		c.queues[key] = queue
+	}
+
+	ready := make(chan struct{})
+	waiter := queue.PushBack(ready)
+	c.waiting++
+	c.mu.Unlock()
+
+	select {
+	case <-ready:
+	case <-ctx.Done():
+	}
+
+	if ctx.Err() != nil {
+		c.cancelWaiter(key, waiter, ready)
+
+		return nil, admissionContextError(ctx)
+	}
+
+	return func() { c.release(key) }, nil
+}
+
+// Cancellation and handoff can race. Under the lock a closed channel
+// means the waiter already owns the slot and must pass it on.
+func (c *Concurrency) cancelWaiter(key string, waiter *list.Element, ready <-chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	select {
+	case <-ready:
+		c.releaseLocked(key)
+	default:
+		c.removeWaiterLocked(key, waiter)
+	}
+}
+
+func (c *Concurrency) removeWaiterLocked(key string, waiter *list.Element) {
+	queue := c.queues[key]
+	queue.Remove(waiter)
+
+	c.waiting--
+	if queue.Len() == 0 {
+		delete(c.queues, key)
 	}
 }
 
@@ -183,22 +208,21 @@ func (c *Concurrency) release(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.releaseLocked(key)
+}
+
+func (c *Concurrency) releaseLocked(key string) {
+	if queue := c.queues[key]; queue != nil {
+		waiter := queue.Front()
+		c.removeWaiterLocked(key, waiter)
+		ready, _ := waiter.Value.(chan struct{})
+		close(ready)
+
+		return
+	}
+
 	c.active[key]--
 	if c.active[key] == 0 {
 		delete(c.active, key)
 	}
-
-	if changed := c.changed[key]; changed != nil {
-		delete(c.changed, key)
-		close(changed)
-	}
-}
-
-// The caller holds c.mu. A release only wakes contenders for this key.
-func (c *Concurrency) notificationLocked(key string) <-chan struct{} {
-	if c.changed[key] == nil {
-		c.changed[key] = make(chan struct{})
-	}
-
-	return c.changed[key]
 }
