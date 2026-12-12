@@ -21,7 +21,7 @@ require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/dennwc/varint v1.0.0 // indirect
 	github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853 // indirect
-	github.com/minuk-dev/opentelemetry-querier/dispatcher v0.1.0 // indirect
+	github.com/minuk-dev/opentelemetry-querier/dispatcher v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/dispatcher/prometheusdispatcher v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/processor v0.1.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect

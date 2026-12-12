@@ -378,7 +378,8 @@ func seriesLabels(series *qdata.MetricSeries) map[string]string {
 }
 
 func sample(point *qdata.MetricPoint) []any {
-	seconds := float64(point.GetEnd().AsTime().UnixNano()) / nanosPerSecond
+	instant := point.GetEnd().AsTime()
+	seconds := float64(instant.Unix()) + float64(instant.Nanosecond())/nanosPerSecond
 	value := strconv.FormatFloat(point.GetValue().GetDoubleValue(), 'f', fullPrecision, floatBitSize)
 
 	return []any{seconds, value}
