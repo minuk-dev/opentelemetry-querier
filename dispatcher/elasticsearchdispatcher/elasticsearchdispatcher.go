@@ -247,12 +247,23 @@ func (d *Dispatcher) buildBody(query *qdata.Query) ([]byte, error) {
 func timeRange(query *qdata.Query, timeField string) map[string]any {
 	bounds := map[string]any{}
 
-	if start := query.GetRange().GetStart(); start != nil && !start.AsTime().IsZero() {
-		bounds["gte"] = start.AsTime().UTC().Format(time.RFC3339Nano)
+	window := query.GetRange()
+	if start := window.GetStart(); start != nil {
+		key := "gte"
+		if window.GetStartExclusive() {
+			key = "gt"
+		}
+
+		bounds[key] = start.AsTime().UTC().Format(time.RFC3339Nano)
 	}
 
-	if end := query.GetRange().GetEnd(); end != nil && !end.AsTime().IsZero() {
-		bounds["lte"] = end.AsTime().UTC().Format(time.RFC3339Nano)
+	if end := window.GetEnd(); end != nil {
+		key := "lte"
+		if window.GetEndExclusive() {
+			key = "lt"
+		}
+
+		bounds[key] = end.AsTime().UTC().Format(time.RFC3339Nano)
 	}
 
 	if len(bounds) == 0 {
