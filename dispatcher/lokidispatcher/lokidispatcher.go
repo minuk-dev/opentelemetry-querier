@@ -293,7 +293,7 @@ type lokiData struct {
 }
 
 type lokiStream struct {
-	Stream map[string]string `json:"stream"`
+	Stream json.RawMessage `json:"stream"`
 	// Values entries are [unixNano, line] and, on Loki 3.x, may carry a third
 	// element: an object of structured metadata. Decoding each element as a raw
 	// message tolerates that extra element instead of failing the whole response.
@@ -338,30 +338,51 @@ func (d *Dispatcher) streamsResult(raw json.RawMessage) (*qdata.Result, error) {
 		return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: decode streams: %v", err)
 	}
 
-	records := 0
-	for _, stream := range streams {
-		records += len(stream.Values)
-		if d.cfg.MaxRecords > 0 && records > d.cfg.MaxRecords {
-			return nil, qerror.New(qerror.CodeResourceExhausted, "result exceeds max_records (%d)", d.cfg.MaxRecords)
-		}
+	err = d.validateStreams(streams)
+	if err != nil {
+		return nil, err
 	}
 
 	logs := &qdata.Logs{}
 
 	for _, stream := range streams {
 		labels := &qdata.KeyValueList{}
-		for key, value := range stream.Stream {
-			qdata.AttrPutString(labels, key, value)
+		if stream.Stream != nil && !mergeMetadata(stream.Stream, labels) {
+			return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: malformed stream labels")
 		}
 
 		for _, entry := range stream.Values {
-			if record := entryToRecord(entry, labels); record != nil {
-				logs.Records = append(logs.Records, record)
+			record := entryToRecord(entry, labels)
+			if record == nil {
+				return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: malformed stream entry")
 			}
+
+			logs.Records = append(logs.Records, record)
 		}
 	}
 
 	return &qdata.Result{Signal: qdata.SignalLogs, Data: &qdatav1.Result_Logs{Logs: logs}}, nil
+}
+
+func (d *Dispatcher) validateStreams(streams []lokiStream) error {
+	if streams == nil {
+		return qerror.New(qerror.CodeUnavailable, "lokidispatcher: expected a stream result array")
+	}
+
+	records := 0
+
+	for _, stream := range streams {
+		if stream.Values == nil {
+			return qerror.New(qerror.CodeUnavailable, "lokidispatcher: expected a stream values array")
+		}
+
+		records += len(stream.Values)
+		if d.cfg.MaxRecords > 0 && records > d.cfg.MaxRecords {
+			return qerror.New(qerror.CodeResourceExhausted, "result exceeds max_records (%d)", d.cfg.MaxRecords)
+		}
+	}
+
+	return nil
 }
 
 // entryToRecord converts a Loki [unixNano, line, {structured_metadata}?] entry
@@ -369,7 +390,7 @@ func (d *Dispatcher) streamsResult(raw json.RawMessage) (*qdata.Result, error) {
 // stream labels plus any per-entry structured metadata) so downstream mutation
 // of one record never aliases the others in the stream.
 func entryToRecord(entry []json.RawMessage, labels *qdata.KeyValueList) *qdata.LogRecord {
-	if len(entry) < entryFields {
+	if len(entry) < entryFields || len(entry) > entryFields+1 {
 		return nil
 	}
 
@@ -385,21 +406,16 @@ func entryToRecord(entry []json.RawMessage, labels *qdata.KeyValueList) *qdata.L
 		return nil
 	}
 
-	var line string
+	var line *string
 
-	_ = json.Unmarshal(entry[1], &line)
+	err = json.Unmarshal(entry[1], &line)
+	if err != nil || line == nil {
+		return nil
+	}
 
 	attrs := cloneAttrs(labels)
-
-	// A third element, when present, is structured metadata (Loki 3.x): merge it
-	// as per-record attributes.
-	if len(entry) > entryFields {
-		var metadata map[string]string
-		if json.Unmarshal(entry[len(entry)-1], &metadata) == nil {
-			for key, value := range metadata {
-				qdata.AttrPutString(attrs, key, value)
-			}
-		}
+	if len(entry) > entryFields && !mergeMetadata(entry[entryFields], attrs) {
+		return nil
 	}
 
 	stamp := timestamppb.New(time.Unix(0, nanos))
@@ -408,7 +424,7 @@ func entryToRecord(entry []json.RawMessage, labels *qdata.KeyValueList) *qdata.L
 		Start:       stamp,
 		End:         stamp,
 		Severity:    qdatav1.Severity_SEVERITY_UNSPECIFIED,
-		Body:        qdata.Str(line),
+		Body:        qdata.Str(*line),
 		TraceId:     "",
 		SpanId:      "",
 		Fingerprint: "",
@@ -516,4 +532,23 @@ func (d *Dispatcher) applyLogOptions(options *qdata.LogOptions, form url.Values)
 	}
 
 	return nil
+}
+
+func mergeMetadata(raw json.RawMessage, attrs *qdata.KeyValueList) bool {
+	var metadata map[string]*string
+
+	err := json.Unmarshal(raw, &metadata)
+	if err != nil || metadata == nil {
+		return false
+	}
+
+	for key, value := range metadata {
+		if value == nil {
+			return false
+		}
+
+		qdata.AttrPutString(attrs, key, *value)
+	}
+
+	return true
 }
