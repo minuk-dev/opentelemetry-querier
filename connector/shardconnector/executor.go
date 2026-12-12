@@ -63,7 +63,7 @@ func (e *Executor) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Res
 	child := proto.CloneOf(query)
 	pinEvaluationTime(child)
 
-	reductions, err := plan(child, e.signal)
+	reductions, err := e.plan(child)
 	if err != nil {
 		return nil, err
 	}

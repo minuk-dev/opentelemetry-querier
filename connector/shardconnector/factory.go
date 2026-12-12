@@ -24,6 +24,9 @@ type Config struct {
 	Parallelism  int     `mapstructure:"parallelism"`
 	MaxItems     int     `mapstructure:"max_items"`
 	MaxBytes     int64   `mapstructure:"max_bytes"`
+
+	// PartialAggregation enables shard-local min, max and count for compatible targets.
+	PartialAggregation bool `mapstructure:"partial_aggregation"`
 }
 
 // Routing describes the default label partition or selects a custom strategy.
