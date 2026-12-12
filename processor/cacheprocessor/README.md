@@ -59,3 +59,11 @@ tenant, and verified groups, roles and scopes. Authorization runs before
 each lookup and every result processor runs for hits and misses. A policy
 change that rewrites the query changes the key. Implicit current-time
 queries continue to bypass the cache.
+
+Large single-point metric vectors with numeric samples and string labels can
+use an immutable scalar snapshot. Admission checks that reconstruction is
+protobuf-equivalent, including unknown fields. Other shapes use protobuf
+bytes. A snapshot is charged at least the encoded size and includes its
+array storage and copied strings. Each hit builds caller-owned messages.
+This trades extra work during admission for fewer allocations on repeat reads.
+Benchmark with `go test -bench VectorHit -benchmem` in this module.
