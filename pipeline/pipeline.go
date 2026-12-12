@@ -87,6 +87,9 @@ func queryContextError(ctx context.Context) error {
 // dispatcher-to-front order so downstream is ready before upstream.
 func (p *Pipeline) Start(ctx context.Context, host component.Host) error {
 	p.startFailed = true
+	if ctx.Err() != nil {
+		return fmt.Errorf("pipeline %q: start: %w", p.Name, ctx.Err())
+	}
 
 	err := processor.ValidateOrder(p.Processors)
 	if err != nil {
@@ -99,15 +102,18 @@ func (p *Pipeline) Start(ctx context.Context, host component.Host) error {
 	}
 
 	for index := len(p.Processors) - 1; index >= 0; index-- {
+		if ctx.Err() != nil {
+			return p.rollback(ctx, index+1, ctx.Err())
+		}
+
 		err := p.Processors[index].Start(ctx, host)
 		if err != nil {
-			const rollbackTimeout = 10 * time.Second
-
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-			defer cancel()
-
-			return errors.Join(fmt.Errorf("pipeline %q: start processor: %w", p.Name, err), p.shutdownFrom(cleanup, index+1))
+			return p.rollback(ctx, index+1, fmt.Errorf("start processor %d: %w", index, err))
 		}
+	}
+
+	if ctx.Err() != nil {
+		return p.rollback(ctx, 0, ctx.Err())
 	}
 
 	p.startFailed = false
@@ -122,6 +128,15 @@ func (p *Pipeline) Shutdown(ctx context.Context) error {
 	}
 
 	return p.shutdownFrom(ctx, 0)
+}
+
+func (p *Pipeline) rollback(ctx context.Context, first int, cause error) error {
+	const rollbackTimeout = 10 * time.Second
+
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+
+	return errors.Join(fmt.Errorf("pipeline %q: %w", p.Name, cause), p.shutdownFrom(cleanup, first))
 }
 
 func (p *Pipeline) shutdownFrom(ctx context.Context, first int) error {

@@ -143,6 +143,10 @@ func (svc *Service) Start(ctx context.Context) error {
 	var started []component.Component
 
 	start := func(part component.Component) error {
+		if ctx.Err() != nil {
+			return svc.rollback(ctx, started, ctx.Err())
+		}
+
 		err := part.Start(ctx, svc.host)
 		if err != nil {
 			return svc.rollback(ctx, started, err)
@@ -152,25 +156,14 @@ func (svc *Service) Start(ctx context.Context) error {
 
 		return nil
 	}
-	for _, id := range svc.extensionOrder {
-		err := start(svc.host[id])
-		if err != nil {
-			return fmt.Errorf("querier: start extension %q: %w", id, err)
-		}
+
+	err := svc.startComponents(start)
+	if err != nil {
+		return err
 	}
 
-	for _, pipe := range svc.pipelines {
-		err := start(pipe)
-		if err != nil {
-			return fmt.Errorf("querier: start pipeline %q: %w", pipe.Name, err)
-		}
-	}
-
-	for _, acc := range svc.acceptors {
-		err := start(acc)
-		if err != nil {
-			return fmt.Errorf("querier: start acceptor: %w", err)
-		}
+	if ctx.Err() != nil {
+		return svc.rollback(ctx, started, ctx.Err())
 	}
 
 	return nil
@@ -211,6 +204,32 @@ func (svc *Service) Shutdown(ctx context.Context) error {
 
 	return errors.Join(append(errs, svc.shutdownResources(ctx))...)
 }
+
+func (svc *Service) startComponents(start func(component.Component) error) error {
+	for _, id := range svc.extensionOrder {
+		err := start(svc.host[id])
+		if err != nil {
+			return fmt.Errorf("querier: start extension %q: %w", id, err)
+		}
+	}
+
+	for _, pipe := range svc.pipelines {
+		err := start(pipe)
+		if err != nil {
+			return fmt.Errorf("querier: start pipeline %q: %w", pipe.Name, err)
+		}
+	}
+
+	for _, acc := range svc.acceptors {
+		err := start(acc)
+		if err != nil {
+			return fmt.Errorf("querier: start acceptor: %w", err)
+		}
+	}
+
+	return nil
+}
+
 func (svc *Service) rollback(ctx context.Context, started []component.Component, cause error) error {
 	svc.startFailed = true
 
