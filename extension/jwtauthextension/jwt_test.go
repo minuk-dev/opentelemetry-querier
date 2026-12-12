@@ -186,8 +186,14 @@ func TestJWKSFailedRefreshBackoff(t *testing.T) {
 	cache.url, cache.client, cache.now = server.URL, server.Client(), time.Now
 	token := jwt.New(jwt.SigningMethodRS256)
 	token.Header["kid"] = "key"
-	_, err := cache.lookup(t.Context(), token)
-	require.Error(t, err)
+	abandoned, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := cache.lookup(abandoned, token)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, cache.refreshAfter.IsZero())
+	_, err = cache.lookup(t.Context(), token)
+	require.ErrorIs(t, err, errJWKSRequest)
 	_, err = cache.lookup(t.Context(), token)
 	require.ErrorIs(t, err, errJWTKeyUnavailable)
 	require.EqualValues(t, 1, calls.Load())

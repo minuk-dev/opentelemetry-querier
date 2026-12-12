@@ -248,6 +248,12 @@ type keyRefresh struct {
 }
 
 func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
+	// An abandoned lookup must not reserve the cold-cache refresh interval.
+	err := ctx.Err()
+	if err != nil {
+		return nil, fmt.Errorf("lookup JWT key: %w", err)
+	}
+
 	id, ok := token.Header["kid"].(string)
 	if !ok || id == "" {
 		return nil, errJWTKeyIdentifier
