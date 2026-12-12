@@ -16,18 +16,21 @@ func TestIntrospection(t *testing.T) {
 
 	for _, scenario := range []struct {
 		name, response string
+		scopes         []string
 		status         int
 		code           qerror.Code
 	}{
 		{"active",
 			`{"active":true,"iss":"idp","aud":"querier","sub":"alice","tenant":"team",` +
-				`"scope":"query read","exp":%d}`, http.StatusOK, qerror.CodeInternal},
-		{"inactive", `{"active":false,"exp":%d}`, http.StatusOK, qerror.CodeUnauthenticated},
-		{"malformed", `{"active":"yes","exp":%d}`, http.StatusOK, qerror.CodeUnavailable},
-		{"truncated", `{"active":true,"exp":%d`, http.StatusOK, qerror.CodeUnavailable},
-		{"wrong audience", `{"active":true,"aud":"elsewhere","iss":"idp","exp":%d}`,
+				`"scope":"query read","exp":%d}`, []string{"query", "read"}, http.StatusOK, qerror.CodeInternal},
+		{"inactive", `{"active":false,"exp":%d}`, nil, http.StatusOK, qerror.CodeUnauthenticated},
+		{"malformed", `{"active":"yes","exp":%d}`, nil, http.StatusOK, qerror.CodeUnavailable},
+		{"truncated", `{"active":true,"exp":%d`, nil, http.StatusOK, qerror.CodeUnavailable},
+		{"insufficient scope", `{"active":true,"iss":"idp","aud":"querier","sub":"alice","tenant":"team",` +
+			`"scope":"read","exp":%d}`, []string{"read"}, http.StatusOK, qerror.CodeInternal},
+		{"wrong audience", `{"active":true,"aud":"elsewhere","iss":"idp","sub":"alice","tenant":"team","exp":%d}`, nil,
 			http.StatusOK, qerror.CodeUnauthenticated},
-		{"endpoint error", "", http.StatusServiceUnavailable, qerror.CodeUnavailable},
+		{"endpoint error", "", nil, http.StatusServiceUnavailable, qerror.CodeUnavailable},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,10 +54,13 @@ func TestIntrospection(t *testing.T) {
 				Endpoint: stub.URL, Issuer: "idp", Audience: "querier", TenantClaim: "tenant", ClientID: "querier",
 				ClientSecretFile: "", Timeout: 0,
 			}, "secret", "opaque")
-			if scenario.code == qerror.CodeInternal {
+			if scenario.scopes != nil {
 				require.NoError(t, err)
-				require.Equal(t, []string{"query", "read"}, principal.Scopes)
+				require.Equal(t, scenario.scopes, principal.Scopes)
+				require.Equal(t, "alice", principal.Principal)
+				require.Equal(t, []string{"team"}, principal.Tenants)
 			} else {
+				require.Error(t, err)
 				require.Equal(t, scenario.code, qerror.CodeOf(err))
 				require.NotContains(t, err.Error(), "opaque")
 				require.NotContains(t, err.Error(), "secret")

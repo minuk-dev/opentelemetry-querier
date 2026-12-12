@@ -19,7 +19,15 @@ func TestOAuthScopeAdmission(t *testing.T) {
 	var settings component.Settings
 
 	policy := &scopeauthzprocessor.Config{Issuer: signer.config.Issuer, RequiredScopes: []string{"query"}}
-	proc, err := scopeauthzprocessor.NewFactory().CreateProcessor(t.Context(), settings, policy)
+	factories, err := components()
+	checkAuthErr(t, err)
+
+	factory := factories.Processors[component.MustNewType("scopeauthz")]
+	if factory == nil {
+		t.Fatal("scope authorization missing from distribution")
+	}
+
+	proc, err := factory.CreateProcessor(t.Context(), settings, policy)
 	checkAuthErr(t, err)
 
 	cfg := &oauthauthextension.Config{JWT: &signer.config, Introspection: nil}
