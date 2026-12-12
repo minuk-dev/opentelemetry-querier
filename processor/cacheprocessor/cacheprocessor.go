@@ -399,8 +399,15 @@ func (c *Processor) encode(key cacheKey, result *qdata.Result) *cacheEntry {
 		limit = min(limit, c.cfg.MaxEntryBytes)
 	}
 
-	if proto.Size(result) > limit {
+	wireSize := proto.Size(result)
+	if wireSize > limit {
 		return nil
+	}
+
+	// A lossless vector owns its strings and needs no temporary wire buffer.
+	if snapshot, size := snapshotMetrics(result, limit); snapshot != nil {
+		return &cacheEntry{key: key, payload: nil, vector: snapshot,
+			expires: time.Now().Add(c.cfg.TTL), retained: max(size, wireSize)}
 	}
 
 	payload, err := proto.Marshal(result)
@@ -408,15 +415,8 @@ func (c *Processor) encode(key cacheKey, result *qdata.Result) *cacheEntry {
 		return nil
 	}
 
-	entry := &cacheEntry{key: key, payload: payload, expires: time.Now().Add(c.cfg.TTL),
+	return &cacheEntry{key: key, payload: payload, expires: time.Now().Add(c.cfg.TTL),
 		retained: len(payload), vector: nil}
-	if snapshot, size := snapshotMetrics(result, limit); snapshot != nil {
-		entry.vector = snapshot
-		entry.payload = nil
-		entry.retained = max(size, len(payload))
-	}
-
-	return entry
 }
 
 func (c *Processor) release(key cacheKey, flight *cacheFlight) {
