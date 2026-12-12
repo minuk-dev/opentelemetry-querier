@@ -82,4 +82,5 @@ IDs are rejected. Each target receives a separate copy of the authorized query.
   For multiple targets, an omitted direction becomes `backward` before each
   shard limits its candidates. Direct routes preserve the backend default.
   Set an explicit limit for a global cap. Without one, each backend applies
-  its own limit. This connector does not deduplicate replicas.
+  its own limit. Each shard must supply enough records for
+  the requested global limit. This connector does not deduplicate replicas.
