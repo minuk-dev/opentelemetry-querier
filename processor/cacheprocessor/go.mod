@@ -4,6 +4,7 @@ go 1.25.4
 
 require (
 	github.com/minuk-dev/opentelemetry-querier/component v0.1.0
+	github.com/minuk-dev/opentelemetry-querier/gen v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/processor v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/qdata v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/qerror v0.1.0
@@ -12,7 +13,6 @@ require (
 )
 
 require (
-	github.com/minuk-dev/opentelemetry-querier/gen v0.1.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/text v0.41.0 // indirect

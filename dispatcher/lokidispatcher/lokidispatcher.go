@@ -47,14 +47,10 @@ const maxResponseBytes = 16 << 20
 const defaultRangeLookback = time.Hour
 
 const (
-	// nanosPerSecond converts between float seconds and Go nanos.
-	nanosPerSecond = 1e9
 	// floatBitSize is the bit size used for float parsing/formatting.
 	floatBitSize = 64
 	// fullPrecision asks strconv to use the minimal digits round-tripping the value.
 	fullPrecision = -1
-	// sampleFields is the length of a Loki metric [timestamp, value] sample pair.
-	sampleFields = 2
 	// entryFields is the length of a Loki stream [unixNano, line] entry pair.
 	entryFields = 2
 )
@@ -429,6 +425,10 @@ func (d *Dispatcher) metricsResult(raw json.RawMessage, resultType string) (*qda
 		return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: decode %s: %v", resultType, err)
 	}
 
+	if samples == nil {
+		return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: expected a metric result array")
+	}
+
 	err = d.checkSamples(samples)
 	if err != nil {
 		return nil, err
@@ -452,18 +452,12 @@ func (d *Dispatcher) metricsResult(raw json.RawMessage, resultType string) (*qda
 			qdata.AttrPutString(series.Attributes, key, value)
 		}
 
-		if len(sample.Value) == sampleFields {
-			if point := sampleToPoint(sample.Value); point != nil {
-				series.Points = append(series.Points, point)
-			}
+		points, decodeErr := dispatcher.DecodeMetricPoints(resultType, sample.Value, sample.Values)
+		if decodeErr != nil {
+			return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: %v", decodeErr)
 		}
 
-		for _, pair := range sample.Values {
-			if point := sampleToPoint(pair); point != nil {
-				series.Points = append(series.Points, point)
-			}
-		}
-
+		series.Points = points
 		metrics.Series = append(metrics.Series, series)
 	}
 
@@ -488,32 +482,6 @@ func (d *Dispatcher) checkSamples(samples []lokiMetric) error {
 	}
 
 	return nil
-}
-
-// sampleToPoint converts a [unixSeconds, "value"] pair into a MetricPoint.
-func sampleToPoint(pair []any) *qdata.MetricPoint {
-	if len(pair) != sampleFields {
-		return nil
-	}
-
-	seconds, ok := pair[0].(float64)
-	if !ok {
-		return nil
-	}
-
-	raw, ok := pair[1].(string)
-	if !ok {
-		return nil
-	}
-
-	parsed, err := strconv.ParseFloat(raw, floatBitSize)
-	if err != nil {
-		return nil
-	}
-
-	stamp := timestamppb.New(time.Unix(0, int64(seconds*nanosPerSecond)))
-
-	return &qdata.MetricPoint{Start: stamp, End: stamp, Value: qdata.Double(parsed), Exemplars: nil}
 }
 
 func (d *Dispatcher) applyLogOptions(options *qdata.LogOptions, form url.Values) error {

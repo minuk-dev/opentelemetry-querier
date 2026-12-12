@@ -19,9 +19,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/minuk-dev/opentelemetry-querier/acceptor"
 	"github.com/minuk-dev/opentelemetry-querier/component"
 	"github.com/minuk-dev/opentelemetry-querier/component/extension"
+	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
@@ -61,17 +61,34 @@ var (
 	errJWKSEmpty         = errors.New("no usable JWKS verification keys")
 )
 
-func jwtAuthenticator(cfg Config) (acceptor.AuthenticatorFunc, error) {
-	return NewAuthenticator(cfg, func(_ *jwt.Token, claims jwt.MapClaims) (acceptor.Principal, error) {
+func jwtAuthenticator(cfg Config) (*Server, error) {
+	return NewServer(cfg, func(_ *jwt.Token, claims jwt.MapClaims) (auth.Principal, error) {
 		return PrincipalFromClaims(cfg, claims)
 	})
 }
 
 // ClaimsReader maps a verified JWT to a request principal.
-type ClaimsReader func(*jwt.Token, jwt.MapClaims) (acceptor.Principal, error)
+type ClaimsReader func(*jwt.Token, jwt.MapClaims) (auth.Principal, error)
 
 // NewAuthenticator validates the configured JWT and applies its claims decoder.
-func NewAuthenticator(cfg Config, read ClaimsReader) (acceptor.AuthenticatorFunc, error) {
+func NewAuthenticator(cfg Config, read ClaimsReader) (auth.AuthenticatorFunc, error) {
+	server, err := NewServer(cfg, read)
+	if err != nil {
+		return nil, err
+	}
+
+	return server.AuthenticatorFunc, nil
+}
+
+// Server owns refresh work shared by all callers of a configured verifier.
+type Server struct {
+	auth.AuthenticatorFunc
+
+	cache *jwksCache
+}
+
+// NewServer creates an authenticator whose shared JWKS work follows the extension lifecycle.
+func NewServer(cfg Config, read ClaimsReader) (*Server, error) {
 	err := validateJWTConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -85,10 +102,10 @@ func NewAuthenticator(cfg Config, read ClaimsReader) (acceptor.AuthenticatorFunc
 	parser := jwt.NewParser(jwt.WithValidMethods(cfg.Algorithms), jwt.WithIssuer(cfg.Issuer),
 		jwt.WithAudience(cfg.Audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt())
 
-	return func(ctx context.Context, headers http.Header) (acceptor.Principal, error) {
+	verify := func(ctx context.Context, headers http.Header) (auth.Principal, error) {
 		value := BearerToken(headers)
 		if value == "" {
-			return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing Bearer credentials")
+			return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing Bearer credentials")
 		}
 
 		claims := jwt.MapClaims{}
@@ -97,11 +114,22 @@ func NewAuthenticator(cfg Config, read ClaimsReader) (acceptor.AuthenticatorFunc
 			return keys.lookup(ctx, token)
 		})
 		if err != nil || !token.Valid {
-			return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid Bearer credentials")
+			return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid Bearer credentials")
 		}
 
 		return read(token, claims)
-	}, nil
+	}
+
+	return &Server{AuthenticatorFunc: verify, cache: keys.remote}, nil
+}
+
+// Shutdown interrupts an outstanding refresh even when its first caller has gone.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if s.cache == nil {
+		return nil
+	}
+
+	return s.cache.shutdown(ctx)
 }
 
 func validateJWTConfig(cfg Config) error {
@@ -184,17 +212,17 @@ func BearerToken(headers http.Header) string {
 }
 
 // PrincipalFromClaims resolves the standard identity and configured tenant, group and role claims.
-func PrincipalFromClaims(cfg Config, claims jwt.MapClaims) (acceptor.Principal, error) {
+func PrincipalFromClaims(cfg Config, claims jwt.MapClaims) (auth.Principal, error) {
 	subject, err := claims.GetSubject()
 	tenants, tenantsOK := identityClaim(claims, cfg.TenantClaim)
 	groups, groupsOK := identityClaim(claims, cfg.GroupClaim)
 
 	roles, rolesOK := identityClaim(claims, cfg.RoleClaim)
 	if err != nil || strings.TrimSpace(subject) == "" || len(tenants) == 0 || !tenantsOK || !groupsOK || !rolesOK {
-		return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid JWT identity claims")
+		return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid JWT identity claims")
 	}
 
-	return acceptor.Principal{Identity: qdata.Identity{
+	return auth.Principal{Identity: qdata.Identity{
 		Authority: cfg.Issuer, Principal: subject, Tenant: "", Groups: groups, Roles: roles, Scopes: nil,
 	}, Tenants: tenants}, nil
 }
@@ -232,6 +260,7 @@ func identityClaim(claims jwt.MapClaims, name string) ([]string, bool) {
 }
 
 type jwksCache struct {
+	closed       bool
 	mu           sync.Mutex
 	url          string
 	client       *http.Client
@@ -239,10 +268,22 @@ type jwksCache struct {
 	refreshAfter time.Time
 	expires      time.Time
 	keys         map[string]*rsa.PublicKey
-	refreshing   chan struct{}
+	refreshing   *keyRefresh
+}
+
+type keyRefresh struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
 }
 
 func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
+	// An abandoned lookup must not reserve the cold-cache refresh interval.
+	err := ctx.Err()
+	if err != nil {
+		return nil, fmt.Errorf("lookup JWT key: %w", err)
+	}
+
 	id, ok := token.Header["kid"].(string)
 	if !ok || id == "" {
 		return nil, errJWTKeyIdentifier
@@ -250,6 +291,12 @@ func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
 
 	now := c.now()
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+
+		return nil, errJWTKeyUnavailable
+	}
+
 	if key := c.keys[id]; key != nil && now.Before(c.expires) {
 		c.mu.Unlock()
 
@@ -268,36 +315,67 @@ func (c *jwksCache) lookup(ctx context.Context, token *jwt.Token) (any, error) {
 		return nil, errJWTKeyUnavailable
 	}
 
-	c.refreshing = make(chan struct{})
+	shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), jwksRequestTimeout)
+	refresh := &keyRefresh{cancel: cancel, done: make(chan struct{}), err: nil}
+	c.refreshing = refresh
 	c.refreshAfter = now.Add(jwksRefreshInterval)
 	c.mu.Unlock()
 
+	// All callers, including the initiator, own only their wait.
+	go func() {
+		defer cancel()
+
+		c.refresh(shared, refresh)
+	}()
+
+	return c.waitForKey(ctx, refresh, id)
+}
+
+func (c *jwksCache) shutdown(ctx context.Context) error {
+	c.mu.Lock()
+	c.closed = true
+	active := c.refreshing
+	c.mu.Unlock()
+
+	if active == nil {
+		return nil
+	}
+
+	active.cancel()
+
+	select {
+	case <-active.done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("stop JWKS refresh: %w", ctx.Err())
+	}
+}
+
+func (c *jwksCache) refresh(ctx context.Context, refresh *keyRefresh) {
 	keys, err := c.fetch(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	close(c.refreshing)
 	c.refreshing = nil
 
-	if err != nil {
-		return nil, err
+	refresh.err = err
+	if err == nil {
+		c.keys = keys
+		c.expires = c.now().Add(jwksKeyLifetime)
 	}
 
-	c.keys = keys
-	c.expires = c.now().Add(jwksKeyLifetime)
-
-	if keys[id] == nil {
-		return nil, errJWTUnknownKey
-	}
-
-	return keys[id], nil
+	close(refresh.done)
 }
 
-func (c *jwksCache) waitForKey(ctx context.Context, done <-chan struct{}, id string) (*rsa.PublicKey, error) {
+func (c *jwksCache) waitForKey(ctx context.Context, refresh *keyRefresh, id string) (*rsa.PublicKey, error) {
 	select {
 	case <-ctx.Done():
 		return nil, fmt.Errorf("wait for JWKS: %w", ctx.Err())
-	case <-done:
+	case <-refresh.done:
+	}
+
+	if refresh.err != nil {
+		return nil, refresh.err
 	}
 
 	c.mu.Lock()
@@ -307,7 +385,7 @@ func (c *jwksCache) waitForKey(ctx context.Context, done <-chan struct{}, id str
 		return key, nil
 	}
 
-	return nil, errJWTKeyUnavailable
+	return nil, errJWTUnknownKey
 }
 
 func (c *jwksCache) fetch(ctx context.Context) (map[string]*rsa.PublicKey, error) {
