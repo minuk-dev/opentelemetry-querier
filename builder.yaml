@@ -44,3 +44,4 @@ dispatchers:
 
 connectors:
   - gomod: github.com/minuk-dev/opentelemetry-querier/connector/crosssignalconnector
+  - gomod: github.com/minuk-dev/opentelemetry-querier/connector/shardconnector

@@ -27,6 +27,11 @@ type Connector interface {
 	dispatcher.Dispatcher
 }
 
+// InputValidator lets an assembled connector check its input against resolved targets.
+type InputValidator interface {
+	ValidateInput(signal qdata.Signal) error
+}
+
 // Factory creates Connectors of a single type (cf. connector.Factory).
 type Factory interface {
 	component.Factory
@@ -38,6 +43,15 @@ type Factory interface {
 		set component.Settings,
 		cfg component.Config,
 		targets map[qdata.Signal]pipeline.Handler,
+	) (Connector, error)
+}
+
+// NamedFactory opts into receiving targets keyed by their full pipeline IDs.
+// Conventional connectors continue to require exactly one target per signal.
+type NamedFactory interface {
+	Factory
+	CreateNamedConnector(
+		ctx context.Context, set component.Settings, cfg component.Config, targets map[string]pipeline.Handler,
 	) (Connector, error)
 }
 

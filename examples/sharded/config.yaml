@@ -1,0 +1,35 @@
+acceptors:
+  prometheus:
+    endpoint: "127.0.0.1:9095"
+
+connectors:
+  shard/regions:
+    strategy:
+      type: label
+      label: cluster
+      routes:
+        seoul: metrics/a
+        jeju: metrics/a
+        busan: metrics/b
+    fallback: fan_out
+    parallelism: 2
+    max_items: 100000
+
+dispatchers:
+  prometheus/a:
+    endpoint: "http://127.0.0.1:9090"
+  prometheus/b:
+    endpoint: "http://127.0.0.1:9091"
+
+service:
+  pipelines:
+    metrics/query:
+      acceptors: [prometheus]
+      dispatchers: [shard/regions]
+      query_timeout: 10s
+    metrics/a:
+      acceptors: [shard/regions]
+      dispatchers: [prometheus/a]
+    metrics/b:
+      acceptors: [shard/regions]
+      dispatchers: [prometheus/b]

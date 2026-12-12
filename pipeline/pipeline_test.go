@@ -48,6 +48,15 @@ func (d *stubDispatcher) Dispatch(_ context.Context, _ *qdata.Query) (*qdata.Res
 	return d.result, nil
 }
 
+func TestMissingBackendResult(t *testing.T) {
+	t.Parallel()
+
+	pipe := pipeline.New("metrics", nil, new(stubDispatcher))
+	result, err := pipe.Handle(t.Context(), new(qdata.Query))
+	require.Nil(t, result)
+	require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
+}
+
 func TestHandleRunsRequestForwardAndResultReverse(t *testing.T) {
 	t.Parallel()
 

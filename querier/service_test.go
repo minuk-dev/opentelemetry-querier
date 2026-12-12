@@ -123,7 +123,7 @@ func TestBuildWiresConnectorTargetsBySignal(t *testing.T) {
 	assert.Contains(t, captured, qdata.SignalLogs)
 }
 
-func TestBuildRejectsNestedConnectorTarget(t *testing.T) {
+func TestBuildRejectsConnectorCycle(t *testing.T) {
 	t.Parallel()
 
 	var captured map[qdata.Signal]pipeline.Handler
@@ -141,7 +141,7 @@ func TestBuildRejectsNestedConnectorTarget(t *testing.T) {
 	}
 
 	// "logs/cross" is connector-terminated yet lists the connector as its own
-	// source — a nested connector target, which must be rejected.
+	// source — a cycle, which must be rejected.
 	cfg := &querier.Config{
 		Extensions:  nil,
 		Acceptors:   map[string]map[string]any{"otqp": {}, "metricsin": {}},
@@ -158,7 +158,7 @@ func TestBuildRejectsNestedConnectorTarget(t *testing.T) {
 	}
 
 	_, err = querier.Build(factories, cfg, buildInfo())
-	require.ErrorContains(t, err, "leaf pipeline")
+	require.ErrorContains(t, err, "pipeline cycle")
 }
 
 type tenantConsumer struct {
@@ -308,4 +308,74 @@ func serverAuthenticatorFactories(handler *pipeline.Handler) querier.Factories {
 		Dispatchers: map[component.Type]dispatcher.Factory{component.MustNewType("backend"): dispatcherFactory("backend")},
 		Processors:  nil, Connectors: nil,
 	}
+}
+
+type lifecycleTerminal struct {
+	fakeConnector
+
+	events *[]string
+	name   string
+}
+
+func (terminal lifecycleTerminal) Start(context.Context, component.Host) error {
+	*terminal.events = append(*terminal.events, "start "+terminal.name)
+
+	return nil
+}
+func (terminal lifecycleTerminal) Shutdown(context.Context) error {
+	*terminal.events = append(*terminal.events, "stop "+terminal.name)
+
+	return nil
+}
+
+func TestPipelineDependencyOrder(t *testing.T) {
+	t.Parallel()
+
+	var events []string
+
+	terminal := func(name string) lifecycleTerminal {
+		var instance lifecycleTerminal
+
+		instance.name = name
+		instance.events = &events
+
+		return instance
+	}
+
+	var (
+		factories querier.Factories
+		err       error
+	)
+
+	factories.Acceptors, err = acceptor.MakeFactoryMap(acceptorFactory("otqp"))
+	require.NoError(t, err)
+	factories.Dispatchers, err = dispatcher.MakeFactoryMap(dispatcher.NewFactory(
+		component.MustNewType("store"), emptyDefault,
+		func(context.Context, component.Settings, component.Config) (dispatcher.Dispatcher, error) {
+			return terminal("leaf"), nil
+		}))
+	require.NoError(t, err)
+	factories.Connectors, err = connector.MakeFactoryMap(connector.NewFactory(component.MustNewType("route"), emptyDefault,
+		func(_ context.Context, set component.Settings, _ component.Config,
+			_ map[qdata.Signal]pipeline.Handler) (connector.Connector, error) {
+			return terminal(set.ID.String()), nil
+		}))
+	require.NoError(t, err)
+
+	var cfg querier.Config
+
+	cfg.Acceptors = map[string]map[string]any{"otqp": {}}
+	cfg.Connectors = map[string]map[string]any{"route/front": {}, "route/middle": {}}
+	cfg.Dispatchers = map[string]map[string]any{"store": {}}
+	cfg.Service.Pipelines = map[string]querier.PipelineConfig{
+		"metrics/a": pipe("route/front", "otqp"),
+		"metrics/b": pipe("route/middle", "route/front"),
+		"metrics/c": pipe("store", "route/middle"),
+	}
+	svc, err := querier.Build(factories, &cfg, buildInfo())
+	require.NoError(t, err)
+	require.NoError(t, svc.Start(t.Context()))
+	require.NoError(t, svc.Shutdown(t.Context()))
+	require.Equal(t, []string{"start leaf", "start route/middle", "start route/front",
+		"stop route/front", "stop route/middle", "stop leaf"}, events)
 }

@@ -377,3 +377,28 @@ func TestExpiredDeadline(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, qerror.CodeDeadlineExceeded, qerror.CodeOf(err))
 }
+
+func TestLogSelectionBeforeTruncation(t *testing.T) {
+	t.Parallel()
+
+	for direction, order := range map[string]string{"forward": "asc", "backward": "desc", "": "desc"} {
+		t.Run("direction="+direction, func(t *testing.T) {
+			t.Parallel()
+
+			query := luceneQuery()
+			query.LogOptions = &qdata.LogOptions{Direction: direction, Limit: 1}
+			body := captureBody(t, query)
+			require.InDelta(t, 1, body["size"], 1e-9)
+
+			field := map[string]any{"order": order, "unmapped_type": "date"}
+			require.Equal(t, []any{map[string]any{"@timestamp": field}}, body["sort"])
+		})
+	}
+
+	for _, options := range []*qdata.LogOptions{{Direction: "invalid"}, {Limit: -1}, {Limit: 101}} {
+		query := luceneQuery()
+		query.LogOptions = options
+		_, err := newDispatcher("bad://no-transport").Dispatch(t.Context(), query)
+		require.Equal(t, qerror.CodeInvalidArgument, qerror.CodeOf(err))
+	}
+}

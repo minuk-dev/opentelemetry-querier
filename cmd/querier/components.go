@@ -11,6 +11,7 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/component/extension"
 	"github.com/minuk-dev/opentelemetry-querier/connector"
 	crosssignalconnector "github.com/minuk-dev/opentelemetry-querier/connector/crosssignalconnector"
+	shardconnector "github.com/minuk-dev/opentelemetry-querier/connector/shardconnector"
 	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
 	elasticsearchdispatcher "github.com/minuk-dev/opentelemetry-querier/dispatcher/elasticsearchdispatcher"
 	lokidispatcher "github.com/minuk-dev/opentelemetry-querier/dispatcher/lokidispatcher"
@@ -70,6 +71,7 @@ func components() (querier.Factories, error) {
 
 	if factories.Connectors, err = connector.MakeFactoryMap(
 		crosssignalconnector.NewFactory(),
+		shardconnector.NewFactory(),
 	); err != nil {
 		return factories, err
 	}
