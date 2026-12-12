@@ -114,23 +114,7 @@ func TestJWKSRefresh(t *testing.T) {
 	cache.url, cache.client, cache.now = server.URL, server.Client(), func() time.Time { return now }
 	token := jwt.New(jwt.SigningMethodRS256)
 	token.Header["kid"] = "1"
-	first := make(chan error, 1)
-
-	go func() {
-		_, err := cache.lookup(t.Context(), token)
-		first <- err
-	}()
-
-	<-started
-
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	_, err = cache.lookup(canceled, token)
-
-	close(release)
-	require.ErrorIs(t, err, context.Canceled)
-	require.NoError(t, <-first)
+	checkConcurrentRefresh(t, cache, token, started, release)
 
 	_, err = cache.lookup(t.Context(), token)
 	require.NoError(t, err)
@@ -148,4 +132,32 @@ func TestJWKSRefresh(t *testing.T) {
 	_, err = cache.lookup(t.Context(), token)
 	require.Error(t, err)
 	require.EqualValues(t, 2, requests.Load())
+}
+
+func checkConcurrentRefresh(
+	t *testing.T, cache *jwksCache, token *jwt.Token, started <-chan struct{}, release chan<- struct{},
+) {
+	t.Helper()
+
+	first := make(chan error, 1)
+
+	go func() {
+		_, err := cache.lookup(t.Context(), token)
+		first <- err
+	}()
+
+	select {
+	case <-started:
+	case err := <-first:
+		t.Fatalf("refresh did not reach JWKS server: %v", err)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := cache.lookup(canceled, token)
+
+	close(release)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, <-first)
 }
