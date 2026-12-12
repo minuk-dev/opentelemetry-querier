@@ -102,8 +102,10 @@ Enable `authorization_audit: true` on a service pipeline. Querier sends
 this event type to an audit sink. The fields include a server-generated
 `request_id` shared by audited connector operands, pipeline, decision, stage
 reason and execution outcome. Principal, authority and tenant appear when
-verified. The event excludes authorization values, raw tokens, query data
-and upstream error text.
+verified. A valid active span adds `trace_id` and `span_id` to locate the
+individual decision within a trace. Use the server-generated request ID
+for request identity, since trace context can come from a client. The event
+excludes authorization values, raw tokens, query data and upstream error text.
 
 ## Shared tenant quotas
 
