@@ -38,6 +38,7 @@ func mergeLogs(parts []*qdata.Result, options *qdata.LogOptions) *qdata.Logs {
 	})
 
 	if limit := options.GetLimit(); limit > 0 && limit < int64(len(logs.Records)) {
+		clear(logs.Records[limit:])
 		logs.Records = logs.Records[:limit]
 	}
 

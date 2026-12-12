@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 
 	"github.com/minuk-dev/opentelemetry-querier/acceptor"
 	"github.com/minuk-dev/opentelemetry-querier/component"
@@ -61,12 +60,8 @@ func (h host) GetComponent(kind, name string) any {
 }
 
 // Build assembles a Service from the compiled factories and the runtime config.
-// Pipelines are built in two passes so a connector-terminated pipeline can bind
-// to the per-signal target pipelines it fans out to: first the leaf pipelines
-// (terminated by a real dispatcher), then the connector-terminated ones. Finally
-// the transport acceptors are wired; a connector referenced in a pipeline's
-// acceptors list is a connector-source, not a transport acceptor, so it is
-// resolved as a target binding rather than a listener.
+// Resolve connector dependencies downstream first, then attach transport listeners.
+// Each named pipeline owns exactly one lifecycle, even when targets are shared.
 func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Service, error) {
 	svc := &Service{
 		stopTelemetry:  nil,
@@ -163,7 +158,9 @@ func (svc *Service) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	for _, pipe := range slices.Backward(svc.pipelines) {
+	for index := len(svc.pipelines) - 1; index >= 0; index-- {
+		pipe := svc.pipelines[index]
+
 		err := pipe.Shutdown(ctx)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("querier: stop pipeline %q: %w", pipe.Name, err))
