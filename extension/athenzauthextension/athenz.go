@@ -15,9 +15,9 @@ import (
 	"github.com/AthenZ/athenz-authorizer/v5/policy"
 	"github.com/AthenZ/athenz-authorizer/v5/pubkey"
 	"github.com/AthenZ/athenz-authorizer/v5/role"
-	"github.com/minuk-dev/opentelemetry-querier/acceptor"
 	"github.com/minuk-dev/opentelemetry-querier/component"
 	"github.com/minuk-dev/opentelemetry-querier/component/extension"
+	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
@@ -214,27 +214,27 @@ func (a *Authenticator) Shutdown(ctx context.Context) error {
 }
 
 // Authenticate verifies a signed role token and resolves the principal.
-func (a *Authenticator) Authenticate(_ context.Context, headers http.Header) (acceptor.Principal, error) {
+func (a *Authenticator) Authenticate(_ context.Context, headers http.Header) (auth.Principal, error) {
 	values := headers.Values("Athenz-Role-Auth")
 	if len(values) != 1 || len(values[0]) == 0 || len(values[0]) > maxAthenzTokenBytes {
-		return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing or malformed Athenz role token")
+		return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing or malformed Athenz role token")
 	}
 
 	last := time.Unix(0, a.lastRefresh.Load())
 	if time.Since(last) > a.cfg.MaxKeyAge {
-		return acceptor.Principal{}, qerror.New(qerror.CodeUnavailable, "Athenz keys unavailable")
+		return auth.Principal{}, qerror.New(qerror.CodeUnavailable, "Athenz keys unavailable")
 	}
 
 	token, err := a.verify(values[0])
 	if err != nil || !validAthenzRole(token) {
-		return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid Athenz role token")
+		return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid Athenz role token")
 	}
 
 	if token.Domain != a.cfg.Domain {
-		return acceptor.Principal{}, qerror.New(qerror.CodePermissionDenied, "Athenz token domain rejected")
+		return auth.Principal{}, qerror.New(qerror.CodePermissionDenied, "Athenz token domain rejected")
 	}
 
-	return acceptor.Principal{
+	return auth.Principal{
 		Identity: qdata.Identity{
 			Authority: "athenz:" + a.cfg.Domain, Principal: token.Principal,
 			Tenant: "", Groups: nil, Roles: token.Roles, Scopes: nil,

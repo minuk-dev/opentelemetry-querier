@@ -4,7 +4,6 @@ go 1.25.4
 
 require (
 	github.com/AthenZ/athenz-authorizer/v5 v5.8.1
-	github.com/minuk-dev/opentelemetry-querier/acceptor v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/component v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/qdata v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/qerror v0.1.0
@@ -19,10 +18,7 @@ require (
 	github.com/kpango/fastime v1.1.10 // indirect
 	github.com/kpango/gache/v2 v2.1.3 // indirect
 	github.com/kpango/glg v1.6.15 // indirect
-	github.com/minuk-dev/opentelemetry-querier/dispatcher v0.1.0 // indirect
 	github.com/minuk-dev/opentelemetry-querier/gen v0.1.0 // indirect
-	github.com/minuk-dev/opentelemetry-querier/pipeline v0.1.0 // indirect
-	github.com/minuk-dev/opentelemetry-querier/processor v0.1.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect
@@ -33,17 +29,9 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace github.com/minuk-dev/opentelemetry-querier/acceptor => ../../acceptor
-
 replace github.com/minuk-dev/opentelemetry-querier/component => ../../component
 
-replace github.com/minuk-dev/opentelemetry-querier/dispatcher => ../../dispatcher
-
 replace github.com/minuk-dev/opentelemetry-querier/gen => ../../gen
-
-replace github.com/minuk-dev/opentelemetry-querier/pipeline => ../../pipeline
-
-replace github.com/minuk-dev/opentelemetry-querier/processor => ../../processor
 
 replace github.com/minuk-dev/opentelemetry-querier/qdata => ../../qdata
 

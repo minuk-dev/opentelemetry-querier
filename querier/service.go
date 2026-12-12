@@ -27,10 +27,8 @@ var (
 	// errUnknownConnector is returned for a connector type with no factory.
 	errUnknownConnector = errors.New("querier: unknown connector type")
 	// errUnknownAcceptor is returned for an acceptor type with no factory.
-	errUnknownAcceptor = errors.New("querier: unknown acceptor type")
-	// errConnectorTargetNotLeaf is returned when a connector's target pipeline is
-	// itself connector-terminated (nested connectors are unsupported).
-	errConnectorTargetNotLeaf     = errors.New("querier: connector target must be a leaf pipeline")
+	errUnknownAcceptor            = errors.New("querier: unknown acceptor type")
+	errPipelineCycle              = errors.New("querier: pipeline cycle")
 	errConnectorDispatchProcessor = errors.New("querier: dispatch processors belong on connector target pipelines")
 	errDuplicateConnectorTarget   = errors.New("querier: connector has multiple targets for one signal")
 )
@@ -62,12 +60,8 @@ func (h host) GetComponent(kind, name string) any {
 }
 
 // Build assembles a Service from the compiled factories and the runtime config.
-// Pipelines are built in two passes so a connector-terminated pipeline can bind
-// to the per-signal target pipelines it fans out to: first the leaf pipelines
-// (terminated by a real dispatcher), then the connector-terminated ones. Finally
-// the transport acceptors are wired; a connector referenced in a pipeline's
-// acceptors list is a connector-source, not a transport acceptor, so it is
-// resolved as a target binding rather than a listener.
+// Resolve connector dependencies downstream first, then attach transport listeners.
+// Each named pipeline owns exactly one lifecycle, even when targets are shared.
 func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Service, error) {
 	svc := &Service{
 		stopTelemetry:  nil,
@@ -98,22 +92,19 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 		return nil, err
 	}
 
-	err = svc.buildLeafPipelines(factories, cfg, built)
+	order, targets, err := pipelineOrder(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	targets, err := connectorTargets(cfg, built)
-	if err != nil {
-		return nil, err
+	for _, name := range order {
+		err = svc.buildPipeline(factories, cfg, name, targets, built)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	err = svc.buildConnectorPipelines(factories, cfg, built, targets)
-	if err != nil {
-		return nil, err
-	}
-
-	svc.configurePipelines(cfg, built)
+	svc.configurePipelines(cfg, built, order)
 
 	err = svc.wireAcceptors(factories, cfg, built)
 	if err != nil {
@@ -167,7 +158,9 @@ func (svc *Service) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	for _, pipe := range svc.pipelines {
+	for index := len(svc.pipelines) - 1; index >= 0; index-- {
+		pipe := svc.pipelines[index]
+
 		err := pipe.Shutdown(ctx)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("querier: stop pipeline %q: %w", pipe.Name, err))
@@ -194,8 +187,9 @@ func (svc *Service) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (svc *Service) configurePipelines(cfg *Config, built map[string]*pipeline.Pipeline) {
-	for name, pipe := range built {
+func (svc *Service) configurePipelines(cfg *Config, built map[string]*pipeline.Pipeline, order []string) {
+	for _, name := range order {
+		pipe := built[name]
 		pipelineCfg := cfg.Service.Pipelines[name]
 		pipe.Timeout = pipelineCfg.QueryTimeout
 		pipe.Cost = pipelineCfg.QueryBudget
@@ -258,105 +252,25 @@ func isConnectorID(cfg *Config, idStr string) bool {
 	return ok
 }
 
-// buildLeafPipelines builds every pipeline whose terminal is a real dispatcher.
-func (svc *Service) buildLeafPipelines(factories Factories, cfg *Config, built map[string]*pipeline.Pipeline) error {
-	for name, pipelineCfg := range cfg.Service.Pipelines {
-		if isConnectorID(cfg, pipelineCfg.Dispatchers[0]) {
-			continue
-		}
+func targetsBySignal(id string, named map[string]pipeline.Handler) (map[qdata.Signal]pipeline.Handler, error) {
+	targets := map[qdata.Signal]pipeline.Handler{}
+	names := map[qdata.Signal]string{}
 
-		procs, err := svc.buildProcessors(factories, cfg, name, pipelineCfg.Processors)
+	for name, target := range named {
+		signal, err := pipelineSignal(name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
-		disp, err := svc.buildDispatcher(factories, cfg, pipelineCfg.Dispatchers[0])
-		if err != nil {
-			return err
+		if previous, exists := names[signal]; exists {
+			return nil, fmt.Errorf("%w %q for %s: %q and %q", errDuplicateConnectorTarget, id, signal, previous, name)
 		}
 
-		built[name] = pipeline.New(name, procs, disp)
-	}
-
-	return nil
-}
-
-// connectorTargets resolves, for each connector, the per-signal target pipelines
-// it fans out to: the pipelines that list it as a connector-source, keyed by each
-// pipeline's signal. Targets must be leaf pipelines (built in the first pass).
-func connectorTargets(
-	cfg *Config,
-	built map[string]*pipeline.Pipeline,
-) (map[string]map[qdata.Signal]pipeline.Handler, error) {
-	targets := map[string]map[qdata.Signal]pipeline.Handler{}
-
-	for name, pipelineCfg := range cfg.Service.Pipelines {
-		for _, accStr := range pipelineCfg.Acceptors {
-			if !isConnectorID(cfg, accStr) {
-				continue
-			}
-
-			leaf, ok := built[name]
-			if !ok {
-				return nil, fmt.Errorf("%w: %q feeds connector %q", errConnectorTargetNotLeaf, name, accStr)
-			}
-
-			signal, err := pipelineSignal(name)
-			if err != nil {
-				return nil, err
-			}
-
-			if targets[accStr] == nil {
-				targets[accStr] = map[qdata.Signal]pipeline.Handler{}
-			}
-
-			if previous, exists := targets[accStr][signal].(*pipeline.Pipeline); exists {
-				return nil, fmt.Errorf("%w: %q for %s: %q and %q", errDuplicateConnectorTarget,
-					accStr, signal, previous.Name, name)
-			}
-
-			targets[accStr][signal] = leaf
-		}
+		targets[signal] = target
+		names[signal] = name
 	}
 
 	return targets, nil
-}
-
-// buildConnectorPipelines builds every pipeline whose terminal is a connector,
-// binding the connector to its resolved per-signal target pipelines.
-func (svc *Service) buildConnectorPipelines(
-	factories Factories,
-	cfg *Config,
-	built map[string]*pipeline.Pipeline,
-	targets map[string]map[qdata.Signal]pipeline.Handler,
-) error {
-	for name, pipelineCfg := range cfg.Service.Pipelines {
-		connID := pipelineCfg.Dispatchers[0]
-		if !isConnectorID(cfg, connID) {
-			continue
-		}
-
-		procs, err := svc.buildProcessors(factories, cfg, name, pipelineCfg.Processors)
-		if err != nil {
-			return err
-		}
-
-		for _, proc := range procs {
-			if _, ok := proc.(processor.DispatchProcessor); ok {
-				return fmt.Errorf("%w: %q", errConnectorDispatchProcessor, name)
-			}
-		}
-
-		conn, err := svc.buildConnector(factories, cfg, connID, targets[connID])
-		if err != nil {
-			return err
-		}
-
-		built[name] = pipeline.New(name, procs, conn)
-		built[name].Connector = true
-	}
-
-	return nil
 }
 
 // wireAcceptors binds each pipeline's transport acceptors (skipping connector
@@ -393,7 +307,7 @@ func (svc *Service) buildConnector(
 	factories Factories,
 	cfg *Config,
 	idStr string,
-	targets map[qdata.Signal]pipeline.Handler,
+	targets map[string]pipeline.Handler,
 ) (connector.Connector, error) {
 	id, err := parseID(idStr)
 	if err != nil {
@@ -410,7 +324,18 @@ func (svc *Service) buildConnector(
 		return nil, err
 	}
 
-	conn, err := factory.CreateConnector(context.Background(), svc.settings(id), compCfg, targets)
+	var conn connector.Connector
+	if named, ok := factory.(connector.NamedFactory); ok {
+		conn, err = named.CreateNamedConnector(context.Background(), svc.settings(id), compCfg, targets)
+	} else {
+		bySignal, resolveErr := targetsBySignal(idStr, targets)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+
+		conn, err = factory.CreateConnector(context.Background(), svc.settings(id), compCfg, bySignal)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("querier: create connector %q: %w", idStr, err)
 	}
