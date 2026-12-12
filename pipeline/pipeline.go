@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -37,6 +38,7 @@ type Pipeline struct {
 	Concurrency *Concurrency
 	Telemetry   *Telemetry
 	Connector   bool
+	AuditLogger *slog.Logger
 	Name        string
 	// Timeout bounds the entire query. A zero value uses the caller deadline.
 	Timeout    time.Duration
@@ -47,7 +49,8 @@ type Pipeline struct {
 // New builds a pipeline.
 func New(name string, processors []processor.Processor, disp dispatcher.Dispatcher) *Pipeline {
 	return &Pipeline{
-		Name: name, Timeout: 0, Concurrency: nil, Telemetry: nil, Connector: false, Processors: processors, Dispatcher: disp,
+		Name: name, Timeout: 0, Concurrency: nil, Telemetry: nil, Connector: false, AuditLogger: nil,
+		Processors: processors, Dispatcher: disp,
 	}
 }
 
@@ -117,15 +120,28 @@ func (p *Pipeline) handleWithDeadline(ctx context.Context, query *qdata.Query) (
 		defer cancel()
 	}
 
-	result, err := p.handle(ctx, query)
+	identity, verified := qdata.IdentityFromContext(ctx)
+	decision := auditDecision{identity: identity, verified: verified, decision: "not_evaluated", reason: "validation"}
+
+	if p.AuditLogger != nil {
+		ctx = withAuditRequestID(ctx)
+	}
+
+	result, err := p.handle(ctx, query, &decision)
 	if ctx.Err() != nil {
-		return nil, queryContextError(ctx)
+		result, err = nil, queryContextError(ctx)
+	}
+
+	if p.AuditLogger != nil {
+		p.audit(ctx, decision, err)
 	}
 
 	return result, err
 }
 
-func (p *Pipeline) handle(ctx context.Context, query *qdata.Query) (*qdata.Result, error) {
+func (p *Pipeline) handle(
+	ctx context.Context, query *qdata.Query, decision *auditDecision,
+) (*qdata.Result, error) {
 	if ctx.Err() != nil {
 		return nil, queryContextError(ctx)
 	}
@@ -151,8 +167,13 @@ func (p *Pipeline) handle(ctx context.Context, query *qdata.Query) (*qdata.Resul
 	finishProcess(err)
 
 	if err != nil {
+		decision.recordDenial(err, "request_policy")
+
 		return nil, err
 	}
+
+	decision.decision = "allow"
+	decision.reason = "request_policy"
 
 	if p.Concurrency != nil {
 		var release func()
