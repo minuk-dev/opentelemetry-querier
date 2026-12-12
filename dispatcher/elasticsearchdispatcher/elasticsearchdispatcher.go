@@ -180,6 +180,11 @@ func queryClause(query *qdata.Query) (map[string]any, error) {
 // the query's time range on the configured time field, sorted newest-first and
 // capped at the configured size.
 func (d *Dispatcher) buildBody(query *qdata.Query) ([]byte, error) {
+	err := qdata.ValidateQueryModifiers(query.GetModifier())
+	if err != nil {
+		return nil, qerror.New(qerror.CodeInvalidArgument, "elasticsearchdispatcher: %v", err)
+	}
+
 	filter, err := queryClause(query)
 	if err != nil {
 		return nil, err

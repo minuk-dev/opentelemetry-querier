@@ -37,13 +37,15 @@ func ValidateQueryTime(query *Query) error {
 		return err
 	}
 
-	return errors.Join(validateQueryStep(query.GetStep()), validateModifiers(query))
+	return errors.Join(validateQueryStep(query.GetStep()), ValidateQueryModifiers(query.GetModifier()))
 }
 
-func validateModifiers(query *Query) error {
+// ValidateQueryModifiers checks adjustments before admission and after a
+// processor may have changed a query on its way to a backend.
+func ValidateQueryModifiers(modifier *Modifier) error {
 	// No built-in backend translates out-of-range modifiers yet. Reject
 	// them before admission rather than executing an unshifted window.
-	for _, adjustment := range []*durationpb.Duration{query.GetModifier().GetOffset(), query.GetModifier().GetLookback()} {
+	for _, adjustment := range []*durationpb.Duration{modifier.GetOffset(), modifier.GetLookback()} {
 		if adjustment == nil {
 			continue
 		}

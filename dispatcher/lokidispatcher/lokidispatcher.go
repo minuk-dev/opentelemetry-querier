@@ -191,6 +191,11 @@ func (d *Dispatcher) readResponseBody(reader io.Reader) ([]byte, error) {
 // queryText renders the query's structured plan to LogQL. The plan is the query
 // (design note #10, Phase 3); a query without one is rejected.
 func queryText(query *qdata.Query) (string, error) {
+	err := qdata.ValidateQueryModifiers(query.GetModifier())
+	if err != nil {
+		return "", qerror.New(qerror.CodeInvalidArgument, "lokidispatcher: %v", err)
+	}
+
 	plan := query.GetPlan()
 	if plan == nil {
 		return "", qerror.New(qerror.CodeInvalidArgument, "lokidispatcher: query has no plan")
