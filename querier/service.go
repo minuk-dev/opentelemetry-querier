@@ -37,6 +37,7 @@ var (
 // Service is a fully assembled, runnable querier: a set of pipelines and the
 // acceptors that feed them.
 type Service struct {
+	breakers       map[string]*pipeline.CircuitBreaker
 	buildInfo      component.BuildInfo
 	logger         *slog.Logger
 	pipelines      []*pipeline.Pipeline
@@ -65,12 +66,26 @@ func (h host) GetComponent(kind, name string) any {
 // resolved as a target binding rather than a listener.
 func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Service, error) {
 	svc := &Service{
+		breakers:       nil,
 		buildInfo:      buildInfo,
 		logger:         slog.Default(),
 		pipelines:      nil,
 		acceptors:      nil,
 		host:           make(host),
 		extensionOrder: nil,
+	}
+
+	svc.breakers = make(map[string]*pipeline.CircuitBreaker)
+
+	for id, circuit := range cfg.Service.BackendBreakers {
+		err := circuit.Validate()
+		if err != nil {
+			return nil, fmt.Errorf("dispatcher %q: %w", id, err)
+		}
+
+		if circuit.FailureThreshold > 0 {
+			svc.breakers[id] = pipeline.NewCircuitBreaker(circuit, svc.logger.With("backend", id))
+		}
 	}
 
 	built := map[string]*pipeline.Pipeline{}
@@ -393,6 +408,18 @@ func (svc *Service) buildDispatcher(factories Factories, cfg *Config, idStr stri
 	disp, err := factory.CreateDispatcher(context.Background(), svc.settings(id), compCfg)
 	if err != nil {
 		return nil, fmt.Errorf("querier: create dispatcher %q: %w", idStr, err)
+	}
+
+	retry := cfg.Service.BackendRetries[idStr]
+
+	err = retry.Validate()
+	if err != nil {
+		return nil, fmt.Errorf("dispatcher %q: %w", idStr, err)
+	}
+
+	disp = pipeline.WithBackendRetry(disp, retry, svc.logger.With("backend", idStr))
+	if breaker := svc.breakers[idStr]; breaker != nil {
+		disp = breaker.Wrap(disp)
 	}
 
 	return disp, nil
