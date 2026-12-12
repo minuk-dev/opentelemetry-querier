@@ -86,3 +86,18 @@ IDs are rejected. Each target receives a separate copy of the authorized query.
   Use the same default ordering on all shards (backward when unspecified)
   and compatible per-shard limits. Each shard must supply enough records for
   the requested global limit. This connector does not deduplicate replicas.
+
+## Optional partial aggregation
+
+Set `partial_aggregation: true` on the connector only if all targets support
+the same grouping, timestamp and extrema semantics and their response
+processors can consume aggregated rows. Leave it off (the default) when
+leaf filters depend on labels removed by aggregation.
+
+For multiple targets the planner can send the innermost `count`, `min` or
+`max` to each shard. For example, `topk(2, count by(job)(up))` sends
+`count by(job)(up)` to each shard, adds the counts per job and evaluation
+step, then ranks the combined counts. Empty shards contribute no rows.
+Input byte and item budgets apply to returned partials. Raw `sum` and
+`avg` retain global evaluation for numeric stability and correct weighting.
+Single-target routes always send the original query.

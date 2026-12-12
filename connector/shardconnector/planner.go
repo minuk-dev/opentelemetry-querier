@@ -23,7 +23,8 @@ func pinEvaluationTime(query *qdata.Query) {
 	qdata.SetMetadata(query, qdata.MetadataImplicitEvaluationTime, "true")
 }
 
-func plan(child *qdata.Query, signal qdata.Signal) ([]*qdata.Aggregate, error) {
+func (e *Executor) plan(child *qdata.Query) ([]*qdata.Aggregate, error) {
+	signal := e.signal
 	node := child.GetPlan().GetRoot()
 
 	var reductions []*qdata.Aggregate
@@ -48,5 +49,26 @@ func plan(child *qdata.Query, signal qdata.Signal) ([]*qdata.Aggregate, error) {
 
 	slices.Reverse(reductions)
 
+	if e.cfg.PartialAggregation && len(reductions) > 0 {
+		planPartial(child, reductions[0])
+	}
+
 	return reductions, nil
+}
+
+// Push only the innermost distributive operation. Counts are additive,
+// extrema are idempotent. Summing shard-local floating point totals can
+// overflow before cross-shard cancellation, and local averages lose weights.
+// Ranking must wait for global groups and stable tie-breaking.
+func planPartial(child *qdata.Query, global *qdata.Aggregate) {
+	local := global.GetOp()
+	if local != qdata.AggCount && local != qdata.AggMin && local != qdata.AggMax {
+		return
+	}
+
+	if local == qdata.AggCount {
+		global.Op = qdata.AggSum
+	}
+
+	child.Plan = qdata.Plan(qdata.AggregateNode(local, global.GetBy(), global.GetWithout(), 0, child.GetPlan().GetRoot()))
 }
