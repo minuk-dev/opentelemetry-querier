@@ -70,12 +70,17 @@ IDs are rejected. Each target receives a separate copy of the authorized query.
   and `topk` per evaluation timestamp with `by` or `without` grouping. This
   transfers more points than shard-local pre-aggregation, but retains every
   candidate for nested rankings and weights averages by sample count.
+  Results enter the first reduction in sorted target order, with at most
+  `parallelism` outstanding target responses. A slow earlier target can
+  delay launching later work. Plain selections retain their output data.
   Each group and step keeps one accumulator or at most k ranked candidates.
   Ties use target ID order followed by series order. Other distributed
   expressions are rejected before dispatch.
 - Log selections use a stable timestamp merge with a global request limit.
   Incomplete responses fail both exact and multi-target routes. Explicit direction
   and limit are checked against built-in log backends before fan-out.
-  Use the same default ordering on all shards (backward when unspecified)
-  and compatible per-shard limits. Each shard must supply enough records for
+  For multiple targets, an omitted direction becomes `backward` before each
+  shard limits its candidates. Direct routes preserve the backend default.
+  Set an explicit limit for a global cap. Without one, each backend applies
+  its own limit. Each shard must supply enough records for
   the requested global limit. This connector does not deduplicate replicas.

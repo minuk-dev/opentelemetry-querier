@@ -39,14 +39,13 @@ type group struct {
 }
 
 type bucket struct {
-	first     *qdata.MetricSeries
 	aggregate accumulator
 	best      candidates
 }
 
-func (b *bucket) add(agg *qdata.Aggregate, series *qdata.MetricSeries, point *qdata.MetricPoint) {
+func (b *bucket) add(agg *qdata.Aggregate, source *rankingSource, point *qdata.MetricPoint) {
 	if agg.GetOp() == qdata.AggTopK {
-		b.best.offer(candidate{series: series, point: point, ordinal: b.aggregate.count}, int(agg.GetParam()))
+		b.best.offer(source, point, b.aggregate.count, int(agg.GetParam()))
 		b.aggregate.count++
 
 		return
@@ -57,44 +56,55 @@ func (b *bucket) add(agg *qdata.Aggregate, series *qdata.MetricSeries, point *qd
 
 // Collect input points by evaluation timestamp and grouping labels. Never
 // prune local winners before completing an inner global aggregation.
-func reduce(ctx context.Context, input []*qdata.MetricSeries, agg *qdata.Aggregate) ([]*qdata.MetricSeries, error) {
-	groups := map[group]*bucket{}
+type reduction struct {
+	agg    *qdata.Aggregate
+	groups map[group]*bucket
+	order  []group
+}
 
-	var order []group
+func newReduction(agg *qdata.Aggregate) *reduction {
+	return &reduction{agg: agg, groups: make(map[group]*bucket), order: nil}
+}
 
+func (r *reduction) add(ctx context.Context, input []*qdata.MetricSeries) error {
 	for _, series := range input {
 		if ctx.Err() != nil {
-			return nil, qerror.UpstreamTransportError(ctx.Err())
+			return qerror.UpstreamTransportError(ctx.Err())
 		}
 
-		labels, err := groupKey(series, agg)
+		labels, err := groupKey(series, r.agg)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
+		source := rankingSource{input: series, header: nil}
 		for _, point := range series.GetPoints() {
 			_, numeric := point.GetValue().GetValue().(*pb.Value_DoubleValue)
 			if !numeric || !point.GetEnd().IsValid() {
-				return nil, invalidResult()
+				return invalidResult()
 			}
 
 			key := group{labels: labels, stamp: point.GetEnd().AsTime()}
 
-			state := groups[key]
+			state := r.groups[key]
 			if state == nil {
 				state = new(bucket)
-				state.first = series
-				groups[key] = state
-				order = append(order, key)
+
+				r.groups[key] = state
+				r.order = append(r.order, key)
 			}
 
-			state.add(agg, series, point)
+			state.add(r.agg, &source, point)
 		}
 	}
 
-	slices.SortStableFunc(order, func(left, right group) int { return left.stamp.Compare(right.stamp) })
+	return nil
+}
 
-	return evaluate(ctx, agg, groups, order)
+func (r *reduction) finish(ctx context.Context) ([]*qdata.MetricSeries, error) {
+	slices.SortStableFunc(r.order, func(left, right group) int { return left.stamp.Compare(right.stamp) })
+
+	return evaluate(ctx, r.agg, r.groups, r.order)
 }
 
 // Length-delimited protobuf fields avoid delimiter collisions in label values.
@@ -103,7 +113,7 @@ func groupKey(series *qdata.MetricSeries, agg *qdata.Aggregate) (string, error) 
 		return "", nil
 	}
 
-	labels := groupLabels(series, agg, false)
+	labels := groupLabels(series, agg)
 
 	encoded, err := proto.Marshal(labels)
 	if err != nil {
@@ -113,7 +123,7 @@ func groupKey(series *qdata.MetricSeries, agg *qdata.Aggregate) (string, error) 
 	return string(encoded), nil
 }
 
-func groupLabels(series *qdata.MetricSeries, agg *qdata.Aggregate, owned bool) *qdata.KeyValueList {
+func groupLabels(series *qdata.MetricSeries, agg *qdata.Aggregate) *qdata.KeyValueList {
 	labels := new(qdata.KeyValueList)
 	without := agg.GetWithout()
 
@@ -128,7 +138,7 @@ func groupLabels(series *qdata.MetricSeries, agg *qdata.Aggregate, owned bool) *
 		if keep {
 			// Temporary keys borrow values only until marshal. AttrPutString
 			// may overwrite an existing __name__, so it always needs a copy.
-			if owned || name == "__name__" {
+			if name == "__name__" {
 				attr = proto.CloneOf(attr)
 			}
 
@@ -165,9 +175,7 @@ func evaluate(
 			for _, winner := range state.best.sorted() {
 				series := winners[winner.series]
 				if series == nil {
-					series = &qdata.MetricSeries{
-						Name: winner.series.GetName(), Attributes: winner.series.GetAttributes(), Type: winner.series.GetType(),
-					}
+					series = winner.series
 					winners[winner.series] = series
 					output = append(output, series)
 				}
@@ -180,7 +188,16 @@ func evaluate(
 
 		series := byGroup[key.labels]
 		if series == nil {
-			series = &qdata.MetricSeries{Attributes: groupLabels(state.first, agg, true)}
+			// Reconstruct output labels once from the canonical key. Retaining
+			// even one input series per group would pin entire range responses.
+			attrs := new(qdata.KeyValueList)
+
+			err := proto.Unmarshal([]byte(key.labels), attrs)
+			if err != nil {
+				return nil, invalidResult()
+			}
+
+			series = &qdata.MetricSeries{Attributes: attrs}
 			byGroup[key.labels] = series
 			output = append(output, series)
 		}
