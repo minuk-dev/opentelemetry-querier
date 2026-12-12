@@ -18,6 +18,7 @@ import (
 
 // Config selects independently registered routing and fallback implementations.
 type Config struct {
+	MaxReadBytes int64   `mapstructure:"max_read_bytes"`
 	Strategy     Routing `mapstructure:"strategy"`
 	Fallback     string  `mapstructure:"fallback"`
 	DefaultShard string  `mapstructure:"default_shard"`
@@ -98,7 +99,7 @@ func (f *factory) CreateNamedConnector(
 	_ context.Context, _ component.Settings, raw component.Config, targets map[string]pipeline.Handler,
 ) (connector.Connector, error) {
 	cfg, ok := raw.(*Config)
-	if !ok || cfg == nil || cfg.Parallelism <= 0 || cfg.MaxItems <= 0 || cfg.MaxBytes <= 0 {
+	if !ok || cfg == nil || cfg.Parallelism <= 0 || cfg.MaxItems <= 0 || cfg.MaxBytes <= 0 || cfg.MaxReadBytes < 0 {
 		return nil, errConfig
 	}
 

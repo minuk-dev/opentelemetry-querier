@@ -2,9 +2,13 @@ package shardconnector_test
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
 
 	"github.com/minuk-dev/opentelemetry-querier/component"
 	"github.com/minuk-dev/opentelemetry-querier/connector"
@@ -301,5 +305,25 @@ func TestSignalFactoryAdapter(t *testing.T) {
 	})
 	require.NoError(t, err)
 	_, err = worker.Dispatch(t.Context(), selectQuery(nil))
+	require.NoError(t, err)
+}
+
+func TestReadBudgetAcrossShards(t *testing.T) {
+	t.Parallel()
+	cfg := config(t)
+	cfg.MaxReadBytes = 3
+	target := pipeline.HandlerFunc(func(ctx context.Context, _ *qdata.Query) (*qdata.Result, error) {
+		_, err := dispatcher.ReadResponseBody(ctx, strings.NewReader("[]"), 0)
+		if err != nil {
+			return nil, fmt.Errorf("backend: %w", err)
+		}
+
+		return metrics(), nil
+	})
+	worker := build(t, shardconnector.NewFactory(), cfg, map[string]pipeline.Handler{east: target, west: target})
+	result, err := worker.Dispatch(t.Context(), selectQuery(nil))
+	require.Nil(t, result)
+	require.Equal(t, qerror.CodeResourceExhausted, qerror.CodeOf(err))
+	_, err = worker.Dispatch(t.Context(), selectQuery(match("seoul", qdata.MatchEqual)))
 	require.NoError(t, err)
 }

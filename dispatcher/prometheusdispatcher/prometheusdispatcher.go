@@ -6,7 +6,7 @@ package prometheusdispatcher
 import (
 	"context"
 	"encoding/json"
-	"io"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,7 +26,7 @@ const DefaultTenantHeader = "X-Scope-OrgID"
 const defaultTimeout = 30 * time.Second
 
 // maxResponseBytes bounds the decoded body before JSON parsing.
-const maxResponseBytes = 16 << 20
+const maxResponseBytes = dispatcher.MaxResponseBytes
 
 const (
 	// nanosPerSecond converts between Prometheus float seconds and Go nanos.
@@ -115,9 +115,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.R
 
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := d.readResponseBody(resp.Body)
+	body, err := dispatcher.ReadResponseBody(ctx, resp.Body, d.cfg.MaxResponseBytes)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read prometheus response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -125,28 +125,6 @@ func (d *Dispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.R
 	}
 
 	return d.parseResponse(body)
-}
-
-func (d *Dispatcher) readResponseBody(reader io.Reader) ([]byte, error) {
-	limit := d.cfg.MaxResponseBytes
-	if limit == 0 {
-		limit = maxResponseBytes
-	}
-
-	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
-	if err != nil {
-		return nil, qerror.UpstreamTransportError(err)
-	}
-
-	if int64(len(body)) > limit {
-		if d.cfg.MaxResponseBytes > 0 {
-			return nil, qerror.New(qerror.CodeResourceExhausted, "result exceeds max_response_bytes (%d)", limit)
-		}
-
-		return nil, qerror.New(qerror.CodeUnavailable, "upstream response exceeds %d bytes", maxResponseBytes)
-	}
-
-	return body, nil
 }
 
 // queryText renders the query's structured plan to PromQL. The plan is the query
