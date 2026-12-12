@@ -199,6 +199,10 @@ func queryText(query *qdata.Query) (string, error) {
 	return planToLogQL(plan)
 }
 
+func exclusiveBounds(window *qdata.TimeRange) bool {
+	return window.GetStartExclusive() || window.GetEndExclusive()
+}
+
 // buildRequest picks the instant vs range endpoint and encodes the form.
 func (d *Dispatcher) buildRequest(query *qdata.Query, logQL string) (string, url.Values, error) {
 	if exclusiveBounds(query.GetRange()) {
@@ -534,8 +538,4 @@ func (d *Dispatcher) applyLogOptions(options *qdata.LogOptions, form url.Values)
 	}
 
 	return nil
-}
-
-func exclusiveBounds(window *qdata.TimeRange) bool {
-	return window.GetStartExclusive() || window.GetEndExclusive()
 }
