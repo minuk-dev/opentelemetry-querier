@@ -10,6 +10,8 @@ COMPONENT = re.compile(r"(" + re.escape(ROOT) + r"[\w./-]+)@v[\w.+-]+")
 
 
 def prepare(manifest, version):
+    if not re.fullmatch(r"v[01]\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?", version):
+        raise ValueError(f"expected a pinned Go module release, got {version!r}")
     updated, count = CORE.subn(lambda match: match[1] + version, manifest)
     if count != 1 or not COMPONENT.search(updated):
         raise ValueError("expected a core pin and first-party components in the example")

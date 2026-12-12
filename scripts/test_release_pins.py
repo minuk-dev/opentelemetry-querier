@@ -10,6 +10,9 @@ class ReleasePinsTest(unittest.TestCase):
         source = path.read_text()
         example = source + "\nprocessors:\n  - gomod: example.com/plugin@v1.2.3\n"
         version = "v0.42.0-rc.1"
+        for invalid in ("latest", "main", "v1", "v0.1.0\n"):
+            with self.subTest(version=invalid), self.assertRaises(ValueError):
+                prepare(example, invalid)
         candidate = prepare(example, version)
         self.assertIn("core_version: " + version, candidate)
         self.assertIn("example.com/plugin@v1.2.3", candidate)
