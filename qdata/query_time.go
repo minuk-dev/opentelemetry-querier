@@ -11,8 +11,22 @@ import (
 
 var errInvalidQueryTime = errors.New("invalid query time context")
 
-// ValidateQueryTime checks transport-independent context, bounds, and step values.
+// TimeCapabilities specifies the adjustments that a backend implements.
+// The zero value rejects all nonzero adjustments.
+type TimeCapabilities struct {
+	Offset   bool
+	Lookback bool
+}
+
+// ValidateQueryTime uses the portable subset supported by every backend.
 func ValidateQueryTime(query *Query) error {
+	var caps TimeCapabilities
+
+	return caps.Validate(query)
+}
+
+// Validate always applies wire checks, including for opt-in dispatchers.
+func (caps TimeCapabilities) Validate(query *Query) error {
 	switch query.GetContext() {
 	case ContextInstant, ContextRange, ContextStreaming:
 	default:
@@ -37,27 +51,42 @@ func ValidateQueryTime(query *Query) error {
 		return err
 	}
 
-	return errors.Join(validateQueryStep(query.GetStep()), ValidateQueryModifiers(query.GetModifier()))
+	return errors.Join(validateQueryStep(query.GetStep()), caps.ValidateModifiers(query.GetModifier()))
 }
 
 // ValidateQueryModifiers checks adjustments before admission and after a
 // processor may have changed a query on its way to a backend.
 func ValidateQueryModifiers(modifier *Modifier) error {
-	// No built-in backend translates out-of-range modifiers yet. Reject
-	// them before admission rather than executing an unshifted window.
-	for _, adjustment := range []*durationpb.Duration{modifier.GetOffset(), modifier.GetLookback()} {
-		if adjustment == nil {
-			continue
-		}
+	var caps TimeCapabilities
 
-		err := adjustment.CheckValid()
-		if err != nil {
-			return fmt.Errorf("%w: modifier: %w", errInvalidQueryTime, err)
-		}
+	return caps.ValidateModifiers(modifier)
+}
 
-		if adjustment.AsDuration() != 0 {
-			return fmt.Errorf("%w: nonzero offset and lookback are unsupported", errInvalidQueryTime)
-		}
+// ValidateModifiers checks wire validity independently of support for each operation.
+func (caps TimeCapabilities) ValidateModifiers(modifier *Modifier) error {
+	return errors.Join(validateAdjustment("offset", modifier.GetOffset(), caps.Offset),
+		validateAdjustment("lookback", modifier.GetLookback(), caps.Lookback))
+}
+
+func validateAdjustment(name string, adjustment *durationpb.Duration, supported bool) error {
+	if adjustment == nil {
+		return nil
+	}
+
+	err := adjustment.CheckValid()
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", errInvalidQueryTime, name, err)
+	}
+
+	duration := adjustment.AsDuration()
+
+	encoded := durationpb.New(duration)
+	if encoded.GetSeconds() != adjustment.GetSeconds() || encoded.GetNanos() != adjustment.GetNanos() {
+		return fmt.Errorf("%w: %s exceeds duration range", errInvalidQueryTime, name)
+	}
+
+	if duration != 0 && !supported {
+		return fmt.Errorf("%w: unsupported %s", errInvalidQueryTime, name)
 	}
 
 	return nil
