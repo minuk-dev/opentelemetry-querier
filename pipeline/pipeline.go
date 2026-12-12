@@ -159,7 +159,7 @@ func (p *Pipeline) handle(
 
 	_, finishValidation := p.Telemetry.stage(ctx, "validation")
 
-	err := qdata.ValidateQueryTime(query)
+	err := p.timeCapabilities().Validate(query)
 	if err != nil {
 		err = fmt.Errorf("pipeline %q: %w", p.Name, qerror.New(qerror.CodeInvalidArgument, "%v", err))
 		finishValidation(err)
@@ -189,8 +189,22 @@ func (p *Pipeline) handle(
 	return p.admitAndExecute(ctx, query)
 }
 
+func (p *Pipeline) timeCapabilities() qdata.TimeCapabilities {
+	if provider, ok := backend(p.Dispatcher).(dispatcher.TimeCapabilityProvider); ok {
+		return provider.TimeCapabilities()
+	}
+
+	return qdata.TimeCapabilities{Offset: false, Lookback: false}
+}
+
 func (p *Pipeline) admitAndExecute(ctx context.Context, query *qdata.Query) (*qdata.Result, error) {
-	err := p.Cost.check(query)
+	// Recheck after rewriting, before quota or a cache hit can hide an unsupported operation.
+	err := p.timeCapabilities().ValidateModifiers(query.GetModifier())
+	if err != nil {
+		return nil, qerror.New(qerror.CodeInvalidArgument, "pipeline %q: %v", p.Name, err)
+	}
+
+	err = p.Cost.check(query)
 	if err != nil {
 		return nil, err
 	}

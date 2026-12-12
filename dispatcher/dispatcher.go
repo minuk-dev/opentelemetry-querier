@@ -26,6 +26,12 @@ type Dispatcher interface {
 	Dispatch(ctx context.Context, q *qdata.Query) (*qdata.Result, error)
 }
 
+// TimeCapabilityProvider opts into translating query time adjustments.
+// Unspecified adjustments remain disabled during pipeline admission.
+type TimeCapabilityProvider interface {
+	TimeCapabilities() qdata.TimeCapabilities
+}
+
 // Base provides no-op lifecycle methods for dispatchers that need no setup.
 type Base struct{}
 
