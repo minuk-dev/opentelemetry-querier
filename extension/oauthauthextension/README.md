@@ -12,3 +12,10 @@ The extension publishes verified scopes. Add
 [`scopeauthz`](../../processor/scopeauthzprocessor) to the pipeline to
 enforce scopes. In standalone manifests, include the JWT extension at the
 same release as the OAuth extension so both modules are pinned.
+
+
+Missing credentials, inactive tokens and invalid token profiles return HTTP
+401 or gRPC UNAUTHENTICATED. A verified identity lacking a required scope
+returns HTTP 403 or PERMISSION_DENIED. Introspection defaults to 3 seconds
+with a maximum of 30 seconds. Timeouts, malformed endpoint responses and
+non-200 statuses return HTTP 502 or UNAVAILABLE without dispatching a query.
