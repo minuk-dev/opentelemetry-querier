@@ -3,6 +3,7 @@ package otqpacceptor_test
 import (
 	"bytes"
 	"context"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -480,4 +481,26 @@ func waitForRPCOutcome(t *testing.T, done <-chan error, message string) error {
 
 		return nil
 	}
+}
+
+func TestDualTransportBindRollback(t *testing.T) {
+	t.Parallel()
+
+	var config net.ListenConfig
+
+	listener, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	// Binding both transports to the same port forces the second bind to fail.
+	instance := otqpacceptor.New(otqpacceptor.Config{GRPCEndpoint: address, HTTPEndpoint: address}, nil)
+	err = instance.Start(t.Context(), nil)
+	require.ErrorContains(t, err, "listen http")
+	require.Empty(t, instance.GRPCListenAddr())
+	require.Empty(t, instance.HTTPListenAddr())
+	probe, err := config.Listen(t.Context(), "tcp", address)
+	require.NoError(t, err)
+	require.NoError(t, probe.Close())
+	require.NoError(t, instance.Shutdown(t.Context()))
 }
