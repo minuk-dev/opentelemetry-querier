@@ -97,7 +97,7 @@ func newCache(t *testing.T, maxBytes int, key string) *cacheprocessor.Processor 
 	t.Helper()
 
 	cache, err := cacheprocessor.New(cacheprocessor.Config{RequireVerifiedIdentity: false,
-		TTL: time.Minute, MaxBytes: maxBytes, Key: key})
+		TTL: time.Minute, MaxEntryBytes: 0, MaxBytes: maxBytes, Key: key})
 	require.NoError(t, err)
 
 	return cache
@@ -554,7 +554,7 @@ func TestCacheInvalidKeyTemplateAndExecutionFallback(t *testing.T) {
 	t.Parallel()
 
 	_, err := cacheprocessor.New(cacheprocessor.Config{RequireVerifiedIdentity: false,
-		TTL: time.Minute, MaxBytes: 4096, Key: "{{"})
+		TTL: time.Minute, MaxEntryBytes: 0, MaxBytes: 4096, Key: "{{"})
 	require.ErrorContains(t, err, "parse cache key")
 
 	var calls atomic.Int32

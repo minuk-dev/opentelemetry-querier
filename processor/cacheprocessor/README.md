@@ -28,7 +28,11 @@ connector's leaf pipelines so each target runs its own authentication and policy
 
 Both `ttl` and `max_bytes` must be positive. The byte budget counts encoded result
 payloads and their keys. The least recently used entries are evicted to make
-room. Configure a trusted tenant source. Requests without a resolved tenant,
+room. Optionally set `max_entry_bytes` to cap a single encoded payload.
+Larger responses are returned without caching, avoiding repeated decoding
+of large entries and eviction of small hot entries. Zero uses the total
+budget. Each caller still receives an isolated response.
+Configure a trusted tenant source. Requests without a resolved tenant,
 queries evaluated at the implicit current time, and streaming queries bypass the
 cache. Oversized results, failures, and known partial search results are skipped.
 
