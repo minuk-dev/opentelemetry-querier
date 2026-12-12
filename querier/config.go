@@ -50,6 +50,7 @@ type Config struct {
 // the opentelemetry-collector. The type token names the signal the pipeline
 // carries (metrics/logs/traces/profiles).
 type ServiceConfig struct {
+	SharedQuota *SharedQuotaConfig         `mapstructure:"shared_quota"`
 	Telemetry   bool                       `mapstructure:"telemetry"`
 	Concurrency pipeline.ConcurrencyConfig `mapstructure:"concurrency"`
 	Extensions  []string                   `mapstructure:"extensions"`
@@ -86,7 +87,7 @@ func LoadConfig(path string) (*Config, error) {
 		Dispatchers: nil,
 		Connectors:  nil,
 		Service: ServiceConfig{
-			Telemetry: false, Extensions: nil,
+			SharedQuota: nil, Telemetry: false, Extensions: nil,
 			Concurrency: pipeline.ConcurrencyConfig{PerTenant: 0, Backends: nil, QueueSize: 0},
 			Pipelines:   nil,
 		},

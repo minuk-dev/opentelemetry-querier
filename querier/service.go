@@ -40,6 +40,7 @@ var (
 type Service struct {
 	stopTelemetry  func(context.Context) error
 	concurrency    *pipeline.Concurrency
+	quota          *sharedQuota
 	buildInfo      component.BuildInfo
 	logger         *slog.Logger
 	pipelines      []*pipeline.Pipeline
@@ -70,6 +71,7 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 	svc := &Service{
 		stopTelemetry:  nil,
 		concurrency:    nil,
+		quota:          nil,
 		buildInfo:      buildInfo,
 		logger:         slog.Default(),
 		pipelines:      nil,
@@ -78,10 +80,14 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 		extensionOrder: nil,
 	}
 
-	err := svc.configureConcurrency(cfg)
+	err := svc.configureAdmission(cfg)
 	if err != nil {
 		return nil, err
 	}
+
+	builtOK := false
+
+	defer svc.closeQuotaOnBuildFailure(&builtOK)
 
 	built := map[string]*pipeline.Pipeline{}
 
@@ -118,6 +124,8 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 	if err != nil {
 		return nil, err
 	}
+
+	builtOK = true
 
 	return svc, nil
 }
@@ -179,10 +187,14 @@ func (svc *Service) Shutdown(ctx context.Context) error {
 		errs = append(errs, svc.stopTelemetry(ctx))
 	}
 
+	if svc.quota != nil {
+		errs = append(errs, svc.quota.client.Close())
+	}
+
 	return errors.Join(errs...)
 }
 
-func (svc *Service) configureConcurrency(cfg *Config) error {
+func (svc *Service) configureAdmission(cfg *Config) error {
 	for backend := range cfg.Service.Concurrency.Backends {
 		if _, ok := cfg.Dispatchers[backend]; !ok {
 			return fmt.Errorf("%w %q", errUnknownConcurrencyBackend, backend)
@@ -195,6 +207,15 @@ func (svc *Service) configureConcurrency(cfg *Config) error {
 	}
 
 	svc.concurrency = concurrency
+
+	if cfg.Service.SharedQuota != nil {
+		quota, err := newSharedQuota(*cfg.Service.SharedQuota)
+		if err != nil {
+			return err
+		}
+
+		svc.quota = quota
+	}
 
 	return nil
 }
@@ -229,6 +250,11 @@ func (svc *Service) buildLeafPipelines(factories Factories, cfg *Config, built m
 		built[name].Timeout = pipelineCfg.QueryTimeout
 
 		built[name].Concurrency = svc.concurrency
+
+		if svc.quota != nil {
+			built[name].AdmitQuota = svc.quota.admit
+		}
+
 		if pipelineCfg.AuthorizationAudit {
 			built[name].AuditLogger = svc.logger
 		}
@@ -312,6 +338,10 @@ func (svc *Service) buildConnectorPipelines(
 		built[name].Connector = true
 		built[name].Timeout = pipelineCfg.QueryTimeout
 		built[name].Concurrency = svc.concurrency
+
+		if svc.quota != nil {
+			built[name].AdmitQuota = svc.quota.admit
+		}
 
 		if pipelineCfg.AuthorizationAudit {
 			built[name].AuditLogger = svc.logger
