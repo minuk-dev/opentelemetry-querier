@@ -21,6 +21,7 @@ acceptors:
 
 extensions:
   - gomod: github.com/minuk-dev/opentelemetry-querier/extension/oauthauthextension
+  - gomod: github.com/minuk-dev/opentelemetry-querier/extension/athenzauthextension
   - gomod: github.com/minuk-dev/opentelemetry-querier/extension/basicauthextension
   - gomod: github.com/minuk-dev/opentelemetry-querier/extension/jwtauthextension
   - gomod: github.com/minuk-dev/opentelemetry-querier/extension/bearertokenauthextension
@@ -28,6 +29,7 @@ extensions:
 
 processors:
   - gomod: github.com/minuk-dev/opentelemetry-querier/processor/scopeauthzprocessor
+  - gomod: github.com/minuk-dev/opentelemetry-querier/processor/athenzauthzprocessor
   - gomod: github.com/minuk-dev/opentelemetry-querier/processor/cacheprocessor
   - gomod: github.com/minuk-dev/opentelemetry-querier/processor/authratelimitprocessor
   - gomod: github.com/minuk-dev/opentelemetry-querier/processor/tenantprocessor

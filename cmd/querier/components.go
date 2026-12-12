@@ -15,12 +15,14 @@ import (
 	elasticsearchdispatcher "github.com/minuk-dev/opentelemetry-querier/dispatcher/elasticsearchdispatcher"
 	lokidispatcher "github.com/minuk-dev/opentelemetry-querier/dispatcher/lokidispatcher"
 	prometheusdispatcher "github.com/minuk-dev/opentelemetry-querier/dispatcher/prometheusdispatcher"
+	athenzauthextension "github.com/minuk-dev/opentelemetry-querier/extension/athenzauthextension"
 	basicauthextension "github.com/minuk-dev/opentelemetry-querier/extension/basicauthextension"
 	bearertokenauthextension "github.com/minuk-dev/opentelemetry-querier/extension/bearertokenauthextension"
 	gatewayauthextension "github.com/minuk-dev/opentelemetry-querier/extension/gatewayauthextension"
 	jwtauthextension "github.com/minuk-dev/opentelemetry-querier/extension/jwtauthextension"
 	oauthauthextension "github.com/minuk-dev/opentelemetry-querier/extension/oauthauthextension"
 	"github.com/minuk-dev/opentelemetry-querier/processor"
+	athenzauthzprocessor "github.com/minuk-dev/opentelemetry-querier/processor/athenzauthzprocessor"
 	authratelimitprocessor "github.com/minuk-dev/opentelemetry-querier/processor/authratelimitprocessor"
 	cacheprocessor "github.com/minuk-dev/opentelemetry-querier/processor/cacheprocessor"
 	queryrewriteprocessor "github.com/minuk-dev/opentelemetry-querier/processor/queryrewriteprocessor"
@@ -47,6 +49,7 @@ func components() (querier.Factories, error) {
 
 	if factories.Processors, err = processor.MakeFactoryMap(
 		scopeauthzprocessor.NewFactory(),
+		athenzauthzprocessor.NewFactory(),
 		cacheprocessor.NewFactory(),
 		authratelimitprocessor.NewFactory(),
 		tenantprocessor.NewFactory(),
@@ -72,6 +75,7 @@ func components() (querier.Factories, error) {
 	}
 	if factories.Extensions, err = extension.MakeFactoryMap(
 		oauthauthextension.NewFactory(),
+		athenzauthextension.NewFactory(),
 		basicauthextension.NewFactory(),
 		jwtauthextension.NewFactory(),
 		bearertokenauthextension.NewFactory(),
