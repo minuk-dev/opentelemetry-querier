@@ -70,7 +70,11 @@ func recordingConnFactory(captured *map[qdata.Signal]pipeline.Handler) connector
 
 // pipe builds a PipelineConfig terminated by terminal, fed by acceptors.
 func pipe(terminal string, acceptors ...string) querier.PipelineConfig {
-	return querier.PipelineConfig{QueryTimeout: 0, Acceptors: acceptors, Processors: nil, Dispatchers: []string{terminal}}
+	var budget pipeline.CostBudget
+
+	return querier.PipelineConfig{
+		QueryBudget: budget, QueryTimeout: 0, Acceptors: acceptors, Processors: nil, Dispatchers: []string{terminal},
+	}
 }
 
 func buildInfo() component.BuildInfo { return component.BuildInfo{Command: "test", Version: "test"} }
@@ -183,11 +187,12 @@ func TestBuildRejectsNamedSecurityDependency(t *testing.T) {
 		Acceptors:   map[string]map[string]any{"otqp": {}},
 		Processors:  map[string]map[string]any{"consumer/tenant-quota": {}},
 		Dispatchers: map[string]map[string]any{"prometheus": {}}, Connectors: nil,
-		Service: querier.ServiceConfig{
-			Extensions: nil, Pipelines: map[string]querier.PipelineConfig{
-				"metrics/private": {QueryTimeout: 0, Acceptors: []string{"otqp"}, Processors: []string{"consumer/tenant-quota"},
-					Dispatchers: []string{"prometheus"}},
-			}},
+		Service: querier.ServiceConfig{Extensions: nil, Pipelines: map[string]querier.PipelineConfig{
+			"metrics/private": {QueryTimeout: 0,
+				QueryBudget: pipeline.CostBudget{MaxRange: 0, MaxPoints: 0, MaxPlanNodes: 0},
+				Acceptors:   []string{"otqp"}, Processors: []string{"consumer/tenant-quota"},
+				Dispatchers: []string{"prometheus"}},
+		}},
 	}
 	_, err := querier.Build(factories, cfg, buildInfo())
 	require.ErrorContains(t, err, "tenant resolver")
