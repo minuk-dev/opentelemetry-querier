@@ -305,6 +305,7 @@ func TestRejectsDiscardedSearchConstraints(t *testing.T) {
 		{name: "offset", path: "/_search", body: `{"from":20}`},
 		{name: "sort", path: "/_search", body: `{"sort":[{"@timestamp":"asc"}]}`},
 		{name: "query override", path: "/_search?q=*", body: `{"size":1}`},
+		{name: "repeated q", path: "/_search?q=&q=job:api", body: ""},
 		{name: "URL size", path: "/_search?size=1", body: ""},
 		{name: "URL offset", path: "/_search?from=20", body: ""},
 		{name: "URL sort", path: "/_search?sort=@timestamp:asc", body: ""},

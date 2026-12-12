@@ -165,9 +165,9 @@ func parseSearch(request *http.Request) (*qdata.Query, error) {
 		return nil, fmt.Errorf("elasticsearchacceptor: parse form: %w", err)
 	}
 
-	for key := range request.Form {
-		if key != "q" {
-			return nil, qerror.New(qerror.CodeInvalidArgument, "unsupported search parameter %q", key)
+	for key, values := range request.Form {
+		if key != "q" || len(values) != 1 {
+			return nil, qerror.New(qerror.CodeInvalidArgument, "unsupported or repeated search parameter %q", key)
 		}
 	}
 
