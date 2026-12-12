@@ -1,6 +1,7 @@
 package shardconnector //nolint:testpackage // Check the retained candidate bound after each input.
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	pb "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
+	"github.com/minuk-dev/opentelemetry-querier/qerror"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -104,5 +106,59 @@ func BenchmarkLogSelection(b *testing.B) {
 			b.ReportMetric(float64(len(out.GetRecords())), "retained-rows/op")
 			b.ReportMetric(float64(proto.Size(out)), "output-bytes/op")
 		})
+	}
+}
+
+// Each new row displaces a previous winner. Only the last K survive this leaf.
+func BenchmarkDescendingLogSelection(b *testing.B) {
+	rows := logFixture(10000, 0)
+	for i, row := range rows.GetRecords() {
+		row.Start = timestamppb.New(time.Unix(int64(-i), 0))
+	}
+
+	options := &qdata.LogOptions{Limit: 100, Direction: "forward"}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		selection := new(logSelection)
+		selection.options = options
+
+		err := selection.add(b.Context(), rows)
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		if len(selection.finish().GetRecords()) != 100 {
+			b.Fatal("unexpected log count")
+		}
+	}
+}
+
+func TestLogSelectionOwnership(t *testing.T) {
+	t.Parallel()
+
+	options := &qdata.LogOptions{Limit: 2, Direction: "forward"}
+	merger := newMerger(qdata.SignalLogs, nil, options)
+	part := logFixture(20, 0)
+	require.NoError(t, merger.logs.add(t.Context(), part))
+
+	for _, row := range part.GetRecords() {
+		row.Start.Seconds = 500
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	result, err := merger.finish(ctx)
+	require.Nil(t, result)
+	require.Equal(t, qerror.CodeCanceled, qerror.CodeOf(err))
+
+	result, err = merger.finish(t.Context())
+	require.NoError(t, err)
+	require.Len(t, result.GetLogs().GetRecords(), 2)
+
+	for _, row := range result.GetLogs().GetRecords() {
+		require.Zero(t, row.GetStart().GetSeconds())
 	}
 }

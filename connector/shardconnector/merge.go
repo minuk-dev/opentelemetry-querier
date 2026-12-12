@@ -49,7 +49,15 @@ func (m *resultMerger) add(ctx context.Context, part *qdata.Result) error {
 
 func (m *resultMerger) finish(ctx context.Context) (*qdata.Result, error) {
 	if m.out.GetSignal() == qdata.SignalLogs {
+		if ctx.Err() != nil {
+			return nil, qerror.UpstreamTransportError(ctx.Err())
+		}
+
 		m.out.Data = &pb.Result_Logs{Logs: m.logs.finish()}
+
+		if ctx.Err() != nil {
+			return nil, qerror.UpstreamTransportError(ctx.Err())
+		}
 
 		return m.out, nil
 	}

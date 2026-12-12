@@ -55,13 +55,39 @@ func (s *logSelection) add(ctx context.Context, part *qdata.Logs) error {
 		return nil
 	}
 
+	// For a large leaf, borrow its rows until selection is complete. Cloning
+	// every transient winner would copy the entire leaf in reverse order.
+	// Small leaves clone on admission to avoid scanning K slots per tiny leaf.
+	start := s.seen
+	batch := int64(len(part.GetRecords())) >= s.options.GetLimit()
+
 	for _, row := range part.GetRecords() {
 		if ctx.Err() != nil {
 			return qerror.UpstreamTransportError(ctx.Err())
 		}
 
-		s.offer(logCandidate{record: row, ordinal: s.seen})
+		s.offer(logCandidate{record: row, ordinal: s.seen}, batch)
 		s.seen++
+	}
+
+	if batch {
+		return s.detach(ctx, start)
+	}
+
+	return nil
+}
+
+func (s *logSelection) detach(ctx context.Context, start int) error {
+	for index, item := range s.best {
+		if item.ordinal < start {
+			continue
+		}
+
+		if ctx.Err() != nil {
+			return qerror.UpstreamTransportError(ctx.Err())
+		}
+
+		s.best[index].record = proto.CloneOf(item.record)
 	}
 
 	return nil
@@ -86,13 +112,16 @@ func (s *logSelection) rank(a, b logCandidate) int {
 
 // Keep the worst candidate at the root. Detach admitted rows from any
 // shared backing arrays in the backend response before releasing it.
-func (s *logSelection) offer(item logCandidate) {
+func (s *logSelection) offer(item logCandidate, borrow bool) {
 	full := int64(len(s.best)) == s.options.GetLimit()
 	if full && s.rank(item, s.best[0]) >= 0 {
 		return
 	}
 
-	item.record = proto.CloneOf(item.record)
+	if !borrow {
+		item.record = proto.CloneOf(item.record)
+	}
+
 	if full {
 		s.best[0] = item
 		heap.Fix(s, 0)
@@ -107,8 +136,9 @@ func (s *logSelection) finish() *qdata.Logs {
 	} else {
 		slices.SortFunc(s.best, s.rank)
 
-		for _, item := range s.best {
-			s.logs.Records = append(s.logs.Records, item.record)
+		s.logs.Records = make([]*qdata.LogRecord, len(s.best))
+		for index, item := range s.best {
+			s.logs.Records[index] = item.record
 		}
 
 		s.best = nil
