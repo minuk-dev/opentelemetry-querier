@@ -115,3 +115,15 @@ func TestIncompleteBackendCannotRecoverCircuit(t *testing.T) {
 	require.False(t, allowed, "late successful probe must not override the new open generation")
 	require.Equal(t, 2, backend.calls)
 }
+
+func TestMissingBackendResultIsNotRetried(t *testing.T) {
+	t.Parallel()
+
+	backend := new(missingBackend)
+	cfg := RetryConfig{MaxAttempts: 3, Backoff: time.Millisecond}
+	wrapped := WithBackendRetry(backend, cfg, slog.Default())
+	result, err := wrapped.Dispatch(t.Context(), new(qdata.Query))
+	require.Nil(t, result)
+	require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
+	require.Equal(t, 1, backend.calls)
+}

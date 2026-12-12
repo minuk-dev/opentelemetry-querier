@@ -303,6 +303,16 @@ func (p *Pipeline) execute(
 	return p.dispatch(ctx, query, processors)
 }
 
+// Normalize malformed successes before retry logging, circuit accounting
+// and telemetry. A dispatcher error always takes precedence.
+func checkedResult(result *qdata.Result, err error) (*qdata.Result, error) {
+	if result == nil && err == nil {
+		return nil, qerror.New(qerror.CodeUnavailable, "missing dispatcher result")
+	}
+
+	return result, err
+}
+
 func (p *Pipeline) dispatch(
 	ctx context.Context, query *qdata.Query, processors []processor.Processor,
 ) (*qdata.Result, error) {
@@ -313,10 +323,7 @@ func (p *Pipeline) dispatch(
 
 	dispatchCtx, finishDispatch := p.Telemetry.stage(ctx, stage)
 
-	result, err := p.Dispatcher.Dispatch(dispatchCtx, query)
-	if err == nil && result == nil {
-		err = qerror.New(qerror.CodeUnavailable, "pipeline %q: missing dispatcher result", p.Name)
-	}
+	result, err := checkedResult(p.Dispatcher.Dispatch(dispatchCtx, query))
 
 	finishDispatch(err)
 
