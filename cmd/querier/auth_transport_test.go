@@ -52,10 +52,11 @@ func (b *authBackend) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.
 }
 
 type authTransport struct {
-	backend  *authBackend
-	handler  pipeline.HandlerFunc
-	endpoint string
-	client   otqp.QueryServiceClient
+	verifyQuery func(*testing.T, *qdata.Query)
+	backend     *authBackend
+	handler     pipeline.HandlerFunc
+	endpoint    string
+	client      otqp.QueryServiceClient
 }
 
 func checkAuthErr(t *testing.T, err error) {
@@ -119,7 +120,7 @@ func startAuthTransport(t *testing.T, factory extension.Factory, cfg component.C
 	checkAuthErr(t, err)
 	t.Cleanup(func() { checkAuthErr(t, conn.Close()) })
 
-	return &authTransport{backend: backend, handler: handler, client: otqp.NewQueryServiceClient(conn),
+	return &authTransport{verifyQuery: nil, backend: backend, handler: handler, client: otqp.NewQueryServiceClient(conn),
 		endpoint: "http://" + server.HTTPListenAddr() + otqpacceptor.HTTPQueryPath}
 }
 
@@ -175,6 +176,10 @@ func (a *authTransport) checkCalls(t *testing.T, before int32, allow bool) {
 
 	if allow {
 		before++
+
+		if a.verifyQuery != nil {
+			a.verifyQuery(t, a.backend.last.Load())
+		}
 
 		id := a.backend.seen.Swap(nil)
 		if id == nil || id.Principal != authUser || id.Tenant != authTenant {
