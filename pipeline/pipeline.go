@@ -106,16 +106,21 @@ func (p *Pipeline) Start(ctx context.Context, host component.Host) error {
 
 // Shutdown stops the processor chain and dispatcher in front-to-dispatcher order.
 func (p *Pipeline) Shutdown(ctx context.Context) error {
-	for _, proc := range p.Processors {
-		_ = proc.Shutdown(ctx)
+	var failures []error
+
+	for index, proc := range p.Processors {
+		err := proc.Shutdown(ctx)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("pipeline %q: shutdown processor %d (%T): %w", p.Name, index, proc, err))
+		}
 	}
 
 	err := p.Dispatcher.Shutdown(ctx)
 	if err != nil {
-		return fmt.Errorf("pipeline %q: shutdown dispatcher: %w", p.Name, err)
+		failures = append(failures, fmt.Errorf("pipeline %q: shutdown dispatcher: %w", p.Name, err))
 	}
 
-	return nil
+	return errors.Join(failures...)
 }
 
 func (p *Pipeline) handleWithDeadline(ctx context.Context, query *qdata.Query) (*qdata.Result, error) {
