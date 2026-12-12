@@ -2,7 +2,9 @@ package athenzauthzprocessor //nolint:testpackage // Injects a signed policy fix
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/AthenZ/athenz-authorizer/v5/policy"
@@ -65,4 +67,64 @@ func TestAuthorizeQuery(t *testing.T) {
 			require.Equal(t, "a", query.GetEnforcedMatchers()[0].GetValue())
 		})
 	}
+}
+
+func TestPolicyExpiryAndRecovery(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		proc := new(policyProcessor)
+		proc.config.RefreshInterval = time.Second
+		proc.config.MaxPolicyAge = 2 * time.Second
+		proc.config.EnforceLabel = "tenant"
+		proc.lastRefresh.Store(time.Now().UnixNano())
+		proc.allows = func(qdata.Identity) bool { return true }
+		checks := 0
+		proc.check = func(context.Context, string, []string, string, string) error {
+			checks++
+
+			return nil
+		}
+		proc.done = make(chan struct{})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var healthy atomic.Bool
+
+		go proc.refresh(ctx, func(context.Context) error {
+			if !healthy.Load() {
+				return context.DeadlineExceeded
+			}
+
+			return nil
+		})
+
+		synctest.Wait()
+
+		var identity qdata.Identity
+
+		identity.Authority, identity.Tenant, identity.Principal = "athenz:team", "blue", "alice"
+		identity.Roles = []string{"reader"}
+		ctx = qdata.WithIdentity(ctx, identity)
+		query := func() *qdata.Query { return &qdata.Query{Signal: qdata.SignalMetrics} }
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.NoError(t, proc.ProcessQuery(ctx, query()))
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(proc.ProcessQuery(ctx, query())))
+		require.Equal(t, 1, checks)
+		healthy.Store(true)
+		time.Sleep(time.Second)
+		synctest.Wait()
+
+		recovered := query()
+		require.NoError(t, proc.ProcessQuery(ctx, recovered))
+		require.Len(t, recovered.GetEnforcedMatchers(), 1)
+		require.Equal(t, "blue", recovered.GetEnforcedMatchers()[0].GetValue())
+		require.Equal(t, 2, checks)
+		cancel()
+		<-proc.done
+	})
 }
