@@ -35,3 +35,24 @@ func TestMalformedMetricPairs(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.GetMetrics().GetSeries()[0].GetPoints(), 3)
 }
+
+func TestNullMetricsAreNotAnEmptyResult(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"matrix", "vector"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			const prefix = `{"status":"success","data":{"resultType":"`
+
+			server := newServer(t, http.StatusOK, prefix+kind+`","result":null}}`)
+			result, err := newDispatcher(server.URL).Dispatch(t.Context(), logQLQuery())
+			require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
+			require.Nil(t, result)
+			empty := newServer(t, http.StatusOK, prefix+kind+`","result":[]}}`)
+			result, err = newDispatcher(empty.URL).Dispatch(t.Context(), logQLQuery())
+			require.NoError(t, err)
+			require.NotNil(t, result.GetMetrics())
+		})
+	}
+}

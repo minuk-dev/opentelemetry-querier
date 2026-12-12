@@ -420,6 +420,10 @@ func (d *Dispatcher) metricsResult(raw json.RawMessage, resultType string) (*qda
 		return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: decode %s: %v", resultType, err)
 	}
 
+	if samples == nil {
+		return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: expected a metric result array")
+	}
+
 	err = d.checkSamples(samples)
 	if err != nil {
 		return nil, err
