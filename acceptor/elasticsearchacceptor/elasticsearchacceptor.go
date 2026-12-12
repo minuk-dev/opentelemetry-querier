@@ -165,9 +165,9 @@ func parseSearch(request *http.Request) (*qdata.Query, error) {
 		return nil, fmt.Errorf("elasticsearchacceptor: parse form: %w", err)
 	}
 
-	for key := range request.Form {
-		if key != "q" {
-			return nil, qerror.New(qerror.CodeInvalidArgument, "unsupported search parameter %q", key)
+	for key, values := range request.Form {
+		if key != "q" || len(values) != 1 {
+			return nil, qerror.New(qerror.CodeInvalidArgument, "unsupported or repeated search parameter %q", key)
 		}
 	}
 
@@ -203,59 +203,95 @@ func parseSearch(request *http.Request) (*qdata.Query, error) {
 	return query, nil
 }
 
-// queryStringFromBody extracts query.query_string.query from a JSON _search
-// body. Elasticsearch's field names use snake_case that no struct tag can
-// express in camelCase, so the body is walked as a generic map. An empty body
-// (io.EOF), no "query", or an explicit match_all yields "" (match-all); any
-// other query DSL (match/term/bool/range/...) is rejected rather than silently
-// returning every document — dropping the client's filter would over-return.
-//
-// (Earlier this returned "" for every non-query_string body, which silently
-// degraded such queries to match-all; that behavior is intentionally removed.)
+// queryStringFromBody accepts only an empty request, match_all or one
+// query_string clause. Read tokens so repeated object keys cannot overwrite
+// a previously supplied filter.
 func queryStringFromBody(reader io.Reader) (string, error) {
-	var body map[string]any
+	decoder := json.NewDecoder(reader)
 
-	err := json.NewDecoder(reader).Decode(&body)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return "", nil
-		}
-
-		return "", fmt.Errorf("%w: %w", errBadBody, err)
-	}
-
-	for key := range body {
-		if key != "query" {
-			return "", fmt.Errorf("%w: unsupported search option %q", errBadBody, key)
-		}
-	}
-
-	rawQuery, present := body["query"]
-	if !present {
+	opening, err := decoder.Token()
+	if errors.Is(err, io.EOF) {
 		return "", nil
 	}
 
-	query, ok := rawQuery.(map[string]any)
-	if !ok {
-		return "", fmt.Errorf("%w: \"query\" must be an object", errBadBody)
+	if err != nil || opening != json.Delim('{') {
+		return "", errBadBody
 	}
 
-	// match_all explicitly selects everything.
-	if _, matchAllPresent := query["match_all"]; matchAllPresent {
-		return "", nil
+	var expression string
+	if decoder.More() {
+		expression, err = readClause(decoder)
+		if err != nil {
+			return "", err
+		}
 	}
 
-	queryString, ok := query["query_string"].(map[string]any)
-	if !ok {
+	if !consume(decoder, json.Delim('}')) {
+		return "", errBadBody
+	}
+
+	_, err = decoder.Token()
+	if !errors.Is(err, io.EOF) {
+		return "", errBadBody
+	}
+
+	return expression, nil
+}
+
+func readClause(decoder *json.Decoder) (string, error) {
+	if !consume(decoder, "query", json.Delim('{')) {
+		return "", errBadBody
+	}
+
+	kind, err := decoder.Token()
+	if err != nil || !consume(decoder, json.Delim('{')) {
+		return "", errBadBody
+	}
+
+	var expression string
+
+	switch kind {
+	case "match_all":
+	case "query_string":
+		if !consume(decoder, "query") {
+			return "", errUnsupportedQuery
+		}
+
+		expression, err = readExpression(decoder)
+		if err != nil {
+			return "", err
+		}
+	default:
 		return "", errUnsupportedQuery
 	}
 
-	text, ok := queryString["query"].(string)
-	if !ok {
-		return "", fmt.Errorf("%w: query_string.query must be a string", errBadBody)
+	if !consume(decoder, json.Delim('}'), json.Delim('}')) {
+		return "", errUnsupportedQuery
+	}
+
+	return expression, nil
+}
+
+func readExpression(decoder *json.Decoder) (string, error) {
+	value, err := decoder.Token()
+
+	text, ok := value.(string)
+	if err != nil || !ok || strings.TrimSpace(text) == "" {
+		return "", errBadBody
 	}
 
 	return text, nil
+}
+
+func consume(decoder *json.Decoder, expected ...json.Token) bool {
+	for _, token := range expected {
+		actual, err := decoder.Token()
+		if err != nil || actual != token {
+			return false
+		}
+	}
+
+	return true
 }
 
 // ---- response serialization ----

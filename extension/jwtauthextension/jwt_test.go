@@ -65,7 +65,7 @@ func TestJWTAuthenticator(t *testing.T) {
 
 			query := http.Header{"Authorization": {"Bearer " + token}}
 
-			principal, err := auth(t.Context(), query)
+			principal, err := auth.Authenticate(t.Context(), query)
 			if !scenario.allow {
 				require.Error(t, err)
 				require.Equal(t, qerror.CodeUnauthenticated, qerror.CodeOf(err))
@@ -139,10 +139,13 @@ func checkConcurrentRefresh(
 ) {
 	t.Helper()
 
+	owner, stopOwner := context.WithCancel(t.Context())
+	defer stopOwner()
+
 	first := make(chan error, 1)
 
 	go func() {
-		_, err := cache.lookup(t.Context(), token)
+		_, err := cache.lookup(owner, token)
 		first <- err
 	}()
 
@@ -157,7 +160,75 @@ func checkConcurrentRefresh(
 
 	_, err := cache.lookup(canceled, token)
 
+	stopOwner()
+
+	ownerErr := <-first
+
 	close(release)
 	require.ErrorIs(t, err, context.Canceled)
-	require.NoError(t, <-first)
+	require.ErrorIs(t, ownerErr, context.Canceled)
+	_, err = cache.lookup(t.Context(), token)
+	require.NoError(t, err)
+}
+
+func TestJWKSFailedRefreshBackoff(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		writer.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	cache := new(jwksCache)
+	cache.url, cache.client, cache.now = server.URL, server.Client(), time.Now
+	token := jwt.New(jwt.SigningMethodRS256)
+	token.Header["kid"] = "key"
+	abandoned, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := cache.lookup(abandoned, token)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, cache.refreshAfter.IsZero())
+	_, err = cache.lookup(t.Context(), token)
+	require.ErrorIs(t, err, errJWKSRequest)
+	_, err = cache.lookup(t.Context(), token)
+	require.ErrorIs(t, err, errJWTKeyUnavailable)
+	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestShutdownCancelsSharedRefresh(t *testing.T) {
+	t.Parallel()
+
+	started := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		close(started)
+		<-req.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+
+	cache := new(jwksCache)
+	cache.client = server.Client()
+	cache.url = server.URL
+	cache.now = time.Now
+	token := jwt.New(jwt.SigningMethodRS256)
+	token.Header["kid"] = "first"
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := cache.lookup(t.Context(), token)
+		done <- err
+	}()
+
+	<-started
+
+	verifier := new(Server)
+	verifier.cache = cache
+	require.NoError(t, verifier.Shutdown(t.Context()))
+	require.Error(t, <-done)
+	_, err := cache.lookup(t.Context(), token)
+	require.ErrorIs(t, err, errJWTKeyUnavailable)
+	require.NoError(t, verifier.Shutdown(t.Context()))
 }

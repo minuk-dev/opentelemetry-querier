@@ -1,3 +1,16 @@
 module github.com/minuk-dev/opentelemetry-querier/component
 
 go 1.25.4
+
+require github.com/minuk-dev/opentelemetry-querier/qdata v0.1.0
+
+require (
+	github.com/minuk-dev/opentelemetry-querier/gen v0.1.0 // indirect
+	github.com/samber/lo v1.53.0 // indirect
+	golang.org/x/text v0.41.0 // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
+)
+
+replace github.com/minuk-dev/opentelemetry-querier/qdata => ../qdata
+
+replace github.com/minuk-dev/opentelemetry-querier/gen => ../gen

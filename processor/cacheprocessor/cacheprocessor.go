@@ -22,19 +22,20 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-var errCacheBounds = errors.New("cache requires positive ttl and max_bytes")
+var errCacheBounds = errors.New("cache requires positive ttl and max_bytes and nonnegative max_entry_bytes")
 
 // Config bounds the cache and optionally selects additional key dimensions.
 type Config struct {
 	RequireVerifiedIdentity bool          `mapstructure:"require_verified_identity"`
 	TTL                     time.Duration `mapstructure:"ttl"`
+	MaxEntryBytes           int           `mapstructure:"max_entry_bytes"`
 	MaxBytes                int           `mapstructure:"max_bytes"`
 	Key                     string        `mapstructure:"key"`
 }
 
 // New builds a local cache processor.
 func New(cfg Config) (*Processor, error) {
-	if cfg.TTL <= 0 || cfg.MaxBytes <= 0 {
+	if cfg.TTL <= 0 || cfg.MaxBytes <= 0 || cfg.MaxEntryBytes < 0 {
 		return nil, errCacheBounds
 	}
 
@@ -59,12 +60,14 @@ func New(cfg Config) (*Processor, error) {
 type cacheKey [sha256.Size]byte
 
 type cacheEntry struct {
-	key     cacheKey
-	payload []byte
-	expires time.Time
+	key      cacheKey
+	payload  []byte
+	vector   *metricSnapshot
+	retained int
+	expires  time.Time
 }
 
-func (e *cacheEntry) size() int { return sha256.Size + len(e.payload) }
+func (e *cacheEntry) size() int { return sha256.Size + e.retained }
 
 type cacheFlight struct {
 	done    chan struct{}
@@ -116,7 +119,12 @@ func (c *Processor) ProcessDispatch(
 		return runDirect(ctx, query, next, respond)
 	}
 
-	snapshot := proto.CloneOf(query)
+	// The default key only reads the request. Templates may invoke methods
+	// and isolate selected headers, so give them a private snapshot.
+	snapshot := query
+	if c.keyTemplate != nil {
+		snapshot = proto.CloneOf(query)
+	}
 
 	key, err := c.keyWithIdentity(snapshot, identity, verified)
 	if err != nil {
@@ -193,6 +201,10 @@ func serveEntry(
 	ctx context.Context, query *qdata.Query, entry *cacheEntry, next processor.DispatchFunc,
 	respond processor.RespondFunc,
 ) (*qdata.Result, error) {
+	if entry.vector != nil {
+		return respond(entry.vector.restore())
+	}
+
 	result := new(qdata.Result)
 
 	err := proto.Unmarshal(entry.payload, result)
@@ -234,7 +246,9 @@ func (c *Processor) key(query *qdata.Query) (cacheKey, error) {
 	}
 
 	encoded, err := options.Marshal(query)
-	query.Header = headers
+	if c.keyTemplate != nil {
+		query.Header = headers
+	}
 
 	if err != nil {
 		return cacheKey{}, fmt.Errorf("encode cache key: %w", err)
@@ -283,18 +297,29 @@ func (c *Processor) finishFlight(
 	return result, nil
 }
 
+// reusable checks completed results only after the dispatch goroutine has
+// published its fields by closing done. Active work can always be shared.
+func (f *cacheFlight) reusable() bool {
+	select {
+	case <-f.done:
+		return f.entry != nil && time.Now().Before(f.entry.expires)
+	default:
+		return true
+	}
+}
+
 // acquire checks both maps under the same lock so concurrent misses share the
 // dispatch even if the first response is still running its result processors.
 func (c *Processor) acquire(
 	ctx context.Context, key cacheKey, next processor.DispatchFunc, query *qdata.Query,
 ) (*cacheEntry, *cacheFlight) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	if element := c.entries[key]; element != nil {
 		entry, _ := element.Value.(*cacheEntry)
 		if time.Now().Before(entry.expires) {
 			c.lru.MoveToFront(element)
+			c.mu.Unlock()
 
 			return entry, nil
 		}
@@ -302,8 +327,9 @@ func (c *Processor) acquire(
 		c.remove(element)
 	}
 
-	if flight := c.flights[key]; flight != nil {
+	if flight := c.flights[key]; flight != nil && flight.reusable() {
 		flight.waiters++
+		c.mu.Unlock()
 
 		return nil, flight
 	}
@@ -313,6 +339,13 @@ func (c *Processor) acquire(
 	dispatchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	flight := &cacheFlight{done: make(chan struct{}), cancel: cancel, waiters: 1, result: nil, err: nil, entry: nil}
 	c.flights[key] = flight
+	c.mu.Unlock()
+
+	// Clone only for the goroutine that owns a miss, before its caller can
+	// return on cancellation. Never hold the LRU lock during a deep copy.
+	if c.keyTemplate == nil {
+		query = proto.CloneOf(query)
+	}
 
 	go func() {
 		defer cancel()
@@ -349,6 +382,10 @@ func (c *Processor) encode(key cacheKey, result *qdata.Result) *cacheEntry {
 	}
 
 	limit := c.cfg.MaxBytes - sha256.Size
+	if c.cfg.MaxEntryBytes > 0 {
+		limit = min(limit, c.cfg.MaxEntryBytes)
+	}
+
 	if proto.Size(result) > limit {
 		return nil
 	}
@@ -358,7 +395,15 @@ func (c *Processor) encode(key cacheKey, result *qdata.Result) *cacheEntry {
 		return nil
 	}
 
-	return &cacheEntry{key: key, payload: payload, expires: time.Now().Add(c.cfg.TTL)}
+	entry := &cacheEntry{key: key, payload: payload, expires: time.Now().Add(c.cfg.TTL),
+		retained: len(payload), vector: nil}
+	if snapshot, size := snapshotMetrics(result, limit); snapshot != nil {
+		entry.vector = snapshot
+		entry.payload = nil
+		entry.retained = max(size, len(payload))
+	}
+
+	return entry
 }
 
 func (c *Processor) release(key cacheKey, flight *cacheFlight) {

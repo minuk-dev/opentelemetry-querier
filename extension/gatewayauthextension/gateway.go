@@ -11,9 +11,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/minuk-dev/opentelemetry-querier/acceptor"
 	"github.com/minuk-dev/opentelemetry-querier/component"
 	"github.com/minuk-dev/opentelemetry-querier/component/extension"
+	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
@@ -31,7 +31,7 @@ type Config struct {
 	SecretFile string `mapstructure:"secret_file"`
 }
 
-func gatewayAuthenticator(cfg Config) (acceptor.AuthenticatorFunc, error) {
+func gatewayAuthenticator(cfg Config) (auth.AuthenticatorFunc, error) {
 	if cfg.Authority == "" || cfg.SecretFile == "" {
 		return nil, errConfig
 	}
@@ -48,23 +48,23 @@ func gatewayAuthenticator(cfg Config) (acceptor.AuthenticatorFunc, error) {
 
 	expected := sha256.Sum256(secret)
 
-	return func(_ context.Context, headers http.Header) (acceptor.Principal, error) {
+	return func(_ context.Context, headers http.Header) (auth.Principal, error) {
 		supplied := headers.Values("X-Querier-Gateway-Secret")
 		if len(supplied) != 1 {
-			return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing gateway credentials")
+			return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing gateway credentials")
 		}
 
 		actual := sha256.Sum256([]byte(supplied[0]))
 		if subtle.ConstantTimeCompare(actual[:], expected[:]) != 1 {
-			return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid gateway credentials")
+			return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid gateway credentials")
 		}
 
 		subjects := headers.Values("X-Querier-Principal")
 		if len(subjects) != 1 || strings.TrimSpace(subjects[0]) == "" {
-			return acceptor.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid gateway principal")
+			return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "invalid gateway principal")
 		}
 
-		return acceptor.Principal{
+		return auth.Principal{
 			Identity: qdata.Identity{
 				Authority: cfg.Authority, Principal: subjects[0], Tenant: "", Scopes: nil,
 				Groups: headers.Values("X-Querier-Group"),
