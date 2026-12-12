@@ -23,6 +23,10 @@ func TestIntrospection(t *testing.T) {
 			`{"active":true,"iss":"idp","aud":"querier","sub":"alice","tenant":"team",` +
 				`"scope":"query read","exp":%d}`, http.StatusOK, qerror.CodeInternal},
 		{"inactive", `{"active":false,"exp":%d}`, http.StatusOK, qerror.CodeUnauthenticated},
+		{"malformed", `{"active":"yes","exp":%d}`, http.StatusOK, qerror.CodeUnavailable},
+		{"truncated", `{"active":true,"exp":%d`, http.StatusOK, qerror.CodeUnavailable},
+		{"wrong audience", `{"active":true,"aud":"elsewhere","iss":"idp","exp":%d}`,
+			http.StatusOK, qerror.CodeUnauthenticated},
 		{"endpoint error", "", http.StatusServiceUnavailable, qerror.CodeUnavailable},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -52,7 +56,35 @@ func TestIntrospection(t *testing.T) {
 				require.Equal(t, []string{"query", "read"}, principal.Scopes)
 			} else {
 				require.Equal(t, scenario.code, qerror.CodeOf(err))
+				require.NotContains(t, err.Error(), "opaque")
+				require.NotContains(t, err.Error(), "secret")
 			}
 		})
 	}
+}
+
+func TestIntrospectionTimeout(t *testing.T) {
+	t.Parallel()
+
+	unblock := make(chan struct{})
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		select {
+		case <-req.Context().Done():
+		case <-unblock:
+		}
+	}))
+	defer server.Close()
+	defer close(unblock)
+
+	client := server.Client()
+	client.Timeout = 100 * time.Millisecond
+
+	var cfg IntrospectionConfig
+
+	cfg.Endpoint = server.URL
+	_, err := introspect(t.Context(), client, cfg, "private-secret", "private-token")
+	require.Error(t, err)
+	require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
+	require.NotContains(t, err.Error(), "private")
 }
