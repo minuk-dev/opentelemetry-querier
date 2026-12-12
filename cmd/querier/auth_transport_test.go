@@ -39,12 +39,12 @@ type authBackend struct {
 }
 
 func (b *authBackend) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Result, error) {
-	id, _ := qdata.IdentityFromContext(ctx)
+	id, verified := qdata.IdentityFromContext(ctx)
 
 	b.calls.Add(1)
 	b.last.Store(query)
 
-	if id.Tenant == qdata.TenantID(query) {
+	if verified && id.Authority != "" && id.Tenant == qdata.TenantID(query) {
 		b.seen.Store(&id)
 	}
 
@@ -66,16 +66,38 @@ func checkAuthErr(t *testing.T, err error) {
 	}
 }
 
+// Match the service startup order. A failed Start may still need cleanup.
+func startAuthComponent(t *testing.T, target component.Component) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+
+		err := target.Shutdown(ctx)
+		if err != nil {
+			t.Errorf("shutdown %T: %v", target, err)
+		}
+	})
+	checkAuthErr(t, target.Start(t.Context(), nil))
+}
+
 func startAuthTransport(t *testing.T, factory extension.Factory, cfg component.Config,
 	procs ...processor.Processor) *authTransport {
 	t.Helper()
 
 	var settings component.Settings
 
-	ext, err := factory.CreateExtension(t.Context(), settings, cfg)
+	factories, err := components()
 	checkAuthErr(t, err)
-	checkAuthErr(t, ext.Start(t.Context(), nil))
-	t.Cleanup(func() { checkAuthErr(t, ext.Shutdown(context.Background())) })
+
+	registered := factories.Extensions[factory.Type()]
+	if registered == nil {
+		t.Fatalf("authenticator %q missing from distribution", factory.Type())
+	}
+
+	ext, err := registered.CreateExtension(t.Context(), settings, cfg)
+	checkAuthErr(t, err)
+	startAuthComponent(t, ext)
 
 	verifier, ok := ext.(acceptor.ServerAuthenticator)
 	if !ok {
@@ -84,16 +106,14 @@ func startAuthTransport(t *testing.T, factory extension.Factory, cfg component.C
 
 	backend := new(authBackend)
 	pipe := pipeline.New("metrics", procs, backend)
-	checkAuthErr(t, pipe.Start(t.Context(), nil))
-	t.Cleanup(func() { checkAuthErr(t, pipe.Shutdown(context.Background())) })
+	startAuthComponent(t, pipe)
 
-	handler := acceptor.WithAuthentication(pipe, verifier, "", 5*time.Second)
+	handler := pipe.ObserveIngress(acceptor.WithAuthentication(pipe, verifier, "", 5*time.Second))
 
 	const addr = "127.0.0.1:0"
 
 	server := otqpacceptor.New(otqpacceptor.Config{HTTPEndpoint: addr, GRPCEndpoint: addr}, handler)
-	checkAuthErr(t, server.Start(t.Context(), nil))
-	t.Cleanup(func() { checkAuthErr(t, server.Shutdown(context.Background())) })
+	startAuthComponent(t, server)
 
 	conn, err := grpc.NewClient(server.GRPCListenAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	checkAuthErr(t, err)
