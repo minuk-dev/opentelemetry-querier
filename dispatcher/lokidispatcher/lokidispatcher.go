@@ -115,6 +115,11 @@ func New(cfg Config) *Dispatcher {
 	}
 }
 
+// ValidateLogOptions checks the request against the same bounds used for dispatch.
+func (d *Dispatcher) ValidateLogOptions(options *qdata.LogOptions) error {
+	return d.applyLogOptions(options, make(url.Values))
+}
+
 // Dispatch executes the query and returns a logs (or metrics) result.
 func (d *Dispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Result, error) {
 	logQL, err := queryText(query)

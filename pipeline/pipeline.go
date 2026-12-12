@@ -250,13 +250,24 @@ func (p *Pipeline) execute(
 		qdata.SetTenantID(query, identity.Tenant)
 	}
 
+	return p.dispatch(ctx, query, processors)
+}
+
+func (p *Pipeline) dispatch(
+	ctx context.Context, query *qdata.Query, processors []processor.Processor,
+) (*qdata.Result, error) {
 	stage := "backend"
 	if p.Connector {
 		stage = "connector"
 	}
 
 	dispatchCtx, finishDispatch := p.Telemetry.stage(ctx, stage)
+
 	result, err := p.Dispatcher.Dispatch(dispatchCtx, query)
+	if err == nil && result == nil {
+		err = qerror.New(qerror.CodeUnavailable, "pipeline %q: missing dispatcher result", p.Name)
+	}
+
 	finishDispatch(err)
 
 	if err != nil {
