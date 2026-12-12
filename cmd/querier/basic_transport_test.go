@@ -14,6 +14,11 @@ import (
 	"google.golang.org/grpc/codes"
 )
 
+const (
+	invalidPassword = "incorrect fixture password"
+	challenge       = `Basic realm="queries"`
+)
+
 func TestBasicAcrossTransports(t *testing.T) {
 	t.Parallel()
 
@@ -30,15 +35,15 @@ func TestBasicAcrossTransports(t *testing.T) {
 	var nativeConfig prometheusacceptor.Config
 
 	native := prometheusacceptor.New(nativeConfig, transport.handler).Handler()
-	valid := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-	valid.SetBasicAuth(authUser, password)
+	headersFor := func(value string) http.Header {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.SetBasicAuth(authUser, value)
 
-	wrong := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-	wrong.SetBasicAuth(authUser, "wrong")
+		return req.Header
+	}
+	valid, wrong := headersFor(password), headersFor(invalidPassword)
 
-	const challenge = `Basic realm="queries"`
-
-	for _, headers := range []http.Header{{}, {"Authorization": {"Basic invalid"}}, wrong.Header} {
+	for _, headers := range []http.Header{{}, {"Authorization": {"Basic invalid"}}, wrong} {
 		reply := transport.check(t, headers, http.StatusUnauthorized, codes.Unauthenticated)
 		if reply.Get("WWW-Authenticate") != challenge {
 			t.Fatal("missing Basic challenge")
@@ -54,17 +59,18 @@ func TestBasicAcrossTransports(t *testing.T) {
 			t.Fatal("wrong native challenge")
 		}
 
-		if strings.Contains(response.Body.String(), password) {
+		if strings.Contains(response.Body.String(), invalidPassword) ||
+			strings.Contains(response.Body.String(), wrong.Get("Authorization")) {
 			t.Fatal("credential in error response")
 		}
 
 		transport.checkCalls(t, before, false)
 	}
 
-	transport.check(t, valid.Header, http.StatusOK, codes.OK)
+	transport.check(t, valid, http.StatusOK, codes.OK)
 	before := transport.backend.calls.Load()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/query?query=up", nil)
-	req.Header = valid.Header.Clone()
+	req.Header = valid.Clone()
 	response := httptest.NewRecorder()
 	native.ServeHTTP(response, req)
 
