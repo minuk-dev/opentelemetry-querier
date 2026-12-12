@@ -62,6 +62,39 @@ See [the default config](../config.yaml) for a complete example. A legacy
 Move the tokens into a `bearertokenauth` extension and specify the identity
 and tenants the tokens represent. Leave rate settings under `processors`.
 
+## Query cost budget
+
+Set `query_budget: {max_range: 24h, max_points: 10000, max_plan_nodes: 50}`
+on a pipeline. Limits are disabled by default. Plan nodes include selectors
+and operations. A range with a step counts both endpoints when aligned.
+The estimated evaluation count is multiplied by the number of selectors,
+including both cross-signal operands. Instant queries and ranges with no
+step cost one point per selector. An exceeded limit returns HTTP 429 or
+gRPC RESOURCE_EXHAUSTED and names the limit.
+
+## Backend retries
+
+Configure `service.backend_retries` by dispatcher ID, for example
+`prometheus/primary: {max_attempts: 3, backoff: 100ms}`. One attempt
+is the default. A retry is eligible for HTTP 502, 503 and 504 upstream
+failures or a classified transient transport error. Validation, access
+denials, other statuses, streaming queries and canceled requests are
+excluded. The fixed wait and attempts share the original query context.
+Executor slots should enclose the full retry loop. Debug logs report
+attempt counts and final success without query data.
+
+## Backend circuit breaker
+
+Set `service.backend_circuit_breakers` by dispatcher ID, for example
+`prometheus/primary: {failure_threshold: 3, open_for: 20s, probe_limit: 1}`.
+The default is disabled. A successful backend call resets the failure count.
+Backend unavailable and timeout outcomes count while the query is active.
+Admission, authorization and caller cancellation do not count. The breaker
+counts the final logical outcome after retries. Open circuits return HTTP 502
+or gRPC UNAVAILABLE while other dispatcher IDs remain independent. After the
+open interval, the first conclusive recovery probe wins. Debug logs describe
+transitions and admitted probes.
+
 ## Authorization audit events
 
 Enable `authorization_audit: true` on a service pipeline. Querier sends

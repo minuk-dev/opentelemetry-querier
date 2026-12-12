@@ -2,6 +2,7 @@ package pipeline_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -322,4 +323,72 @@ func TestHandleQueryDeadline(t *testing.T) {
 		_, err := pipe.Handle(ctx, &qdata.Query{})
 		require.Equal(t, qerror.CodeCanceled, qerror.CodeOf(err))
 	})
+}
+
+func TestCancellationReleasesTenantAndBackendSlots(t *testing.T) {
+	t.Parallel()
+
+	limiter, err := pipeline.NewConcurrency(pipeline.ConcurrencyConfig{
+		PerTenant: 1, Backends: map[string]int{"store": 1}, QueueSize: 0,
+	})
+	require.NoError(t, err)
+
+	entered := make(chan struct{})
+
+	var calls atomic.Int32
+
+	backend := blockFirstDispatch(entered, &calls)
+	pipe := pipeline.New("metrics", nil, limiter.WrapBackend("store", backend))
+	pipe.Concurrency = limiter
+
+	var identity qdata.Identity
+
+	identity.Tenant = "first"
+	tenant := qdata.WithIdentity(t.Context(), identity)
+
+	active, cancel := context.WithCancel(tenant)
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := pipe.Handle(active, &qdata.Query{})
+		done <- err
+	}()
+
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("backend was never reached: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("backend did not start")
+	}
+
+	_, err = pipe.Handle(tenant, &qdata.Query{})
+	require.Equal(t, qerror.CodeResourceExhausted, qerror.CodeOf(err))
+
+	identity.Tenant = "other"
+	_, err = pipe.Handle(qdata.WithIdentity(t.Context(), identity), &qdata.Query{})
+	require.Equal(t, qerror.CodeResourceExhausted, qerror.CodeOf(err))
+	require.EqualValues(t, 1, calls.Load())
+
+	cancel()
+	require.Equal(t, qerror.CodeCanceled, qerror.CodeOf(<-done))
+
+	_, err = pipe.Handle(tenant, &qdata.Query{})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, calls.Load())
+}
+
+func blockFirstDispatch(entered chan<- struct{}, calls *atomic.Int32) deadlineDispatcher {
+	return deadlineDispatcher{Base: dispatcher.Base{}, run: func(ctx context.Context) (*qdata.Result, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		}
+
+		return &qdata.Result{}, nil
+	}}
 }

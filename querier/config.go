@@ -16,7 +16,9 @@ import (
 )
 
 var (
-	errNegativeQueryTimeout = errors.New("query_timeout must be non-negative")
+	errUnknownCircuitBackend  = errors.New("backend_circuit_breakers references unknown dispatcher")
+	errRetryUnknownDispatcher = errors.New("backend_retries references unknown dispatcher")
+	errNegativeQueryTimeout   = errors.New("query_timeout must be non-negative")
 	// errEmptyPipelines is returned when no pipelines are configured.
 	errEmptyPipelines = errors.New("querier: service.pipelines is empty")
 	// errNoAcceptors is returned when a pipeline lists no acceptors.
@@ -50,20 +52,23 @@ type Config struct {
 // the opentelemetry-collector. The type token names the signal the pipeline
 // carries (metrics/logs/traces/profiles).
 type ServiceConfig struct {
-	SharedQuota *SharedQuotaConfig         `mapstructure:"shared_quota"`
-	Telemetry   bool                       `mapstructure:"telemetry"`
-	Concurrency pipeline.ConcurrencyConfig `mapstructure:"concurrency"`
-	Extensions  []string                   `mapstructure:"extensions"`
-	Pipelines   map[string]PipelineConfig  `mapstructure:"pipelines"`
+	SharedQuota     *SharedQuotaConfig                `mapstructure:"shared_quota"`
+	Telemetry       bool                              `mapstructure:"telemetry"`
+	Concurrency     pipeline.ConcurrencyConfig        `mapstructure:"concurrency"`
+	Extensions      []string                          `mapstructure:"extensions"`
+	BackendBreakers map[string]pipeline.CircuitConfig `mapstructure:"backend_circuit_breakers"`
+	BackendRetries  map[string]pipeline.RetryConfig   `mapstructure:"backend_retries"`
+	Pipelines       map[string]PipelineConfig         `mapstructure:"pipelines"`
 }
 
 // PipelineConfig references component instances by ID, defining processor order.
 type PipelineConfig struct {
-	AuthorizationAudit bool          `mapstructure:"authorization_audit"`
-	QueryTimeout       time.Duration `mapstructure:"query_timeout"`
-	Acceptors          []string      `mapstructure:"acceptors"`
-	Processors         []string      `mapstructure:"processors"`
-	Dispatchers        []string      `mapstructure:"dispatchers"`
+	AuthorizationAudit bool                `mapstructure:"authorization_audit"`
+	QueryBudget        pipeline.CostBudget `mapstructure:"query_budget"`
+	QueryTimeout       time.Duration       `mapstructure:"query_timeout"`
+	Acceptors          []string            `mapstructure:"acceptors"`
+	Processors         []string            `mapstructure:"processors"`
+	Dispatchers        []string            `mapstructure:"dispatchers"`
 }
 
 // LoadConfig reads a YAML config file and structurally decodes it.
@@ -80,18 +85,7 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("querier: parse config %s: %w", path, err)
 	}
 
-	cfg := &Config{
-		Extensions:  nil,
-		Acceptors:   nil,
-		Processors:  nil,
-		Dispatchers: nil,
-		Connectors:  nil,
-		Service: ServiceConfig{
-			SharedQuota: nil, Telemetry: false, Extensions: nil,
-			Concurrency: pipeline.ConcurrencyConfig{PerTenant: 0, Backends: nil, QueueSize: 0},
-			Pipelines:   nil,
-		},
-	}
+	cfg := new(Config)
 
 	err = decodeStrict(tree, cfg)
 	if err != nil {
@@ -107,6 +101,11 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func (c *Config) validate() error {
+	err := c.validateBackends()
+	if err != nil {
+		return err
+	}
+
 	if len(c.Service.Pipelines) == 0 {
 		return errEmptyPipelines
 	}
@@ -116,7 +115,12 @@ func (c *Config) validate() error {
 			return fmt.Errorf("pipeline %q: %w", name, errNegativeQueryTimeout)
 		}
 
-		_, err := pipelineSignal(name)
+		err := pipe.QueryBudget.Validate()
+		if err != nil {
+			return fmt.Errorf("pipeline %q: %w", name, err)
+		}
+
+		_, err = pipelineSignal(name)
 		if err != nil {
 			return err
 		}
@@ -127,6 +131,32 @@ func (c *Config) validate() error {
 
 		if len(pipe.Dispatchers) != 1 {
 			return fmt.Errorf("%w: %q", errDispatcherCount, name)
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) validateBackends() error {
+	for id, breaker := range c.Service.BackendBreakers {
+		if _, exists := c.Dispatchers[id]; !exists {
+			return fmt.Errorf("%w %q", errUnknownCircuitBackend, id)
+		}
+
+		err := breaker.Validate()
+		if err != nil {
+			return fmt.Errorf("dispatcher %q: %w", id, err)
+		}
+	}
+
+	for id, retry := range c.Service.BackendRetries {
+		if _, exists := c.Dispatchers[id]; !exists {
+			return fmt.Errorf("%w %q", errRetryUnknownDispatcher, id)
+		}
+
+		err := retry.Validate()
+		if err != nil {
+			return fmt.Errorf("dispatcher %q: %w", id, err)
 		}
 	}
 

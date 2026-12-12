@@ -41,6 +41,7 @@ type Service struct {
 	stopTelemetry  func(context.Context) error
 	concurrency    *pipeline.Concurrency
 	quota          *sharedQuota
+	breakers       map[string]*pipeline.CircuitBreaker
 	buildInfo      component.BuildInfo
 	logger         *slog.Logger
 	pipelines      []*pipeline.Pipeline
@@ -72,6 +73,7 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 		stopTelemetry:  nil,
 		concurrency:    nil,
 		quota:          nil,
+		breakers:       make(map[string]*pipeline.CircuitBreaker),
 		buildInfo:      buildInfo,
 		logger:         slog.Default(),
 		pipelines:      nil,
@@ -111,9 +113,7 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 		return nil, err
 	}
 
-	for _, pipe := range built {
-		svc.pipelines = append(svc.pipelines, pipe)
-	}
+	svc.configurePipelines(cfg, built)
 
 	err = svc.wireAcceptors(factories, cfg, built)
 	if err != nil {
@@ -194,7 +194,37 @@ func (svc *Service) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+func (svc *Service) configurePipelines(cfg *Config, built map[string]*pipeline.Pipeline) {
+	for name, pipe := range built {
+		pipelineCfg := cfg.Service.Pipelines[name]
+		pipe.Timeout = pipelineCfg.QueryTimeout
+		pipe.Cost = pipelineCfg.QueryBudget
+
+		pipe.Concurrency = svc.concurrency
+		if svc.quota != nil {
+			pipe.AdmitQuota = svc.quota.admit
+		}
+
+		if pipelineCfg.AuthorizationAudit {
+			pipe.AuditLogger = svc.logger
+		}
+
+		svc.pipelines = append(svc.pipelines, pipe)
+	}
+}
+
 func (svc *Service) configureAdmission(cfg *Config) error {
+	for id, circuit := range cfg.Service.BackendBreakers {
+		err := circuit.Validate()
+		if err != nil {
+			return fmt.Errorf("dispatcher %q: %w", id, err)
+		}
+
+		if circuit.FailureThreshold > 0 {
+			svc.breakers[id] = pipeline.NewCircuitBreaker(circuit, svc.logger.With("backend", id))
+		}
+	}
+
 	for backend := range cfg.Service.Concurrency.Backends {
 		if _, ok := cfg.Dispatchers[backend]; !ok {
 			return fmt.Errorf("%w %q", errUnknownConcurrencyBackend, backend)
@@ -246,18 +276,6 @@ func (svc *Service) buildLeafPipelines(factories Factories, cfg *Config, built m
 		}
 
 		built[name] = pipeline.New(name, procs, disp)
-
-		built[name].Timeout = pipelineCfg.QueryTimeout
-
-		built[name].Concurrency = svc.concurrency
-
-		if svc.quota != nil {
-			built[name].AdmitQuota = svc.quota.admit
-		}
-
-		if pipelineCfg.AuthorizationAudit {
-			built[name].AuditLogger = svc.logger
-		}
 	}
 
 	return nil
@@ -336,16 +354,6 @@ func (svc *Service) buildConnectorPipelines(
 
 		built[name] = pipeline.New(name, procs, conn)
 		built[name].Connector = true
-		built[name].Timeout = pipelineCfg.QueryTimeout
-		built[name].Concurrency = svc.concurrency
-
-		if svc.quota != nil {
-			built[name].AdmitQuota = svc.quota.admit
-		}
-
-		if pipelineCfg.AuthorizationAudit {
-			built[name].AuditLogger = svc.logger
-		}
 	}
 
 	return nil
@@ -469,6 +477,18 @@ func (svc *Service) buildDispatcher(factories Factories, cfg *Config, idStr stri
 	disp, err := factory.CreateDispatcher(context.Background(), svc.settings(id), compCfg)
 	if err != nil {
 		return nil, fmt.Errorf("querier: create dispatcher %q: %w", idStr, err)
+	}
+
+	retry := cfg.Service.BackendRetries[idStr]
+
+	err = retry.Validate()
+	if err != nil {
+		return nil, fmt.Errorf("dispatcher %q: %w", idStr, err)
+	}
+
+	disp = pipeline.WithBackendRetry(disp, retry, svc.logger.With("backend", idStr))
+	if breaker := svc.breakers[idStr]; breaker != nil {
+		disp = breaker.Wrap(disp)
 	}
 
 	return svc.concurrency.WrapBackend(idStr, disp), nil

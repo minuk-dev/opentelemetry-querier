@@ -198,7 +198,10 @@ func authFront(
 	t.Cleanup(func() { assert.NoError(t, verifier.Shutdown(context.Background())) })
 
 	disp := prometheusdispatcher.New(
-		prometheusdispatcher.Config{Endpoint: upstream.server.URL, TenantHeader: tenantHeader, Timeout: 0},
+		prometheusdispatcher.Config{
+			Endpoint: upstream.server.URL, TenantHeader: tenantHeader, Timeout: 0,
+			MaxSeries: 0, MaxSamples: 0, MaxResponseBytes: 0,
+		},
 	)
 	pipe := pipeline.New("metrics", procs, disp)
 

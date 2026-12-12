@@ -37,6 +37,7 @@ type quotaAdmittedKey struct{}
 
 // Pipeline is an ordered processor chain terminated by a dispatcher.
 type Pipeline struct {
+	Cost        CostBudget
 	Concurrency *Concurrency
 	Telemetry   *Telemetry
 	Connector   bool
@@ -51,9 +52,11 @@ type Pipeline struct {
 
 // New builds a pipeline.
 func New(name string, processors []processor.Processor, disp dispatcher.Dispatcher) *Pipeline {
+	var budget CostBudget
+
 	return &Pipeline{
 		Name: name, Timeout: 0, Concurrency: nil, Telemetry: nil, Connector: false, AuditLogger: nil,
-		AdmitQuota: nil, Processors: processors, Dispatcher: disp,
+		Cost: budget, AdmitQuota: nil, Processors: processors, Dispatcher: disp,
 	}
 }
 
@@ -177,6 +180,15 @@ func (p *Pipeline) handle(
 
 	decision.decision = "allow"
 	decision.reason = "request_policy"
+
+	return p.admitAndExecute(ctx, query)
+}
+
+func (p *Pipeline) admitAndExecute(ctx context.Context, query *qdata.Query) (*qdata.Result, error) {
+	err := p.Cost.check(query)
+	if err != nil {
+		return nil, err
+	}
 
 	if p.Concurrency != nil {
 		var release func()

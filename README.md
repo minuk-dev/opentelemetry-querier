@@ -57,7 +57,7 @@ component's README for its config.
 
 ## Quick start
 
-Prerequisites: Go 1.25.4+, [`buf`](https://buf.build/docs/installation),
+Prerequisites: Go 1.26.0+, [`buf`](https://buf.build/docs/installation),
 `protoc-gen-go`, `protoc-gen-go-grpc`.
 
 ```console
