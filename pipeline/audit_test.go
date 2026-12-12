@@ -2,9 +2,13 @@ package pipeline_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"testing"
+
+	"github.com/minuk-dev/opentelemetry-querier/processor"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/minuk-dev/opentelemetry-querier/pipeline"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
@@ -52,6 +56,8 @@ func TestAuthorizationAudit(t *testing.T) {
 			require.NoError(t, json.Unmarshal(output.Bytes(), &event))
 			require.Equal(t, scenario.decision, event["decision"])
 			require.NotEmpty(t, event["request_id"])
+			require.NotContains(t, event, "trace_id")
+			require.NotContains(t, event, "span_id")
 
 			if scenario.authenticated {
 				require.Equal(t, "alice", event["principal"])
@@ -62,4 +68,46 @@ func TestAuthorizationAudit(t *testing.T) {
 			}
 		})
 	}
+}
+
+type denyAuditPolicy struct{ processor.Base }
+
+func (denyAuditPolicy) ProcessQuery(context.Context, *qdata.Query) error {
+	return qerror.New(qerror.CodePermissionDenied, "private denial")
+}
+
+func TestAuditVerifiedPolicyDenial(t *testing.T) {
+	t.Parallel()
+
+	var (
+		output  bytes.Buffer
+		backend identityBackend
+	)
+
+	pipe := pipeline.New("metrics", []processor.Processor{new(denyAuditPolicy)}, &backend)
+	pipe.AuditLogger = slog.New(slog.NewJSONHandler(&output, nil))
+
+	var config trace.SpanContextConfig
+
+	config.TraceID = trace.TraceID{1}
+	config.SpanID = trace.SpanID{2}
+	ctx := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(config))
+	ctx = qdata.WithIdentity(ctx, qdata.Identity{Authority: "gateway", Principal: "alice", Tenant: "blue",
+		Roles: nil, Groups: nil, Scopes: nil})
+	query := &qdata.Query{Header: map[string]*qdata.HeaderValues{"Authorization": {Values: []string{"private token"}}}}
+	qdata.SetMetadata(query, "extra", "private query")
+	_, err := pipe.Handle(ctx, query)
+	require.Equal(t, qerror.CodePermissionDenied, qerror.CodeOf(err))
+	require.Empty(t, backend.seen.Principal)
+	require.NotContains(t, output.String(), "private")
+
+	var event map[string]any
+	require.NoError(t, json.Unmarshal(output.Bytes(), &event))
+	require.Equal(t, "deny", event["decision"])
+	require.Equal(t, "request_policy", event["reason"])
+	require.Equal(t, "alice", event["principal"])
+	require.Equal(t, "blue", event["tenant"])
+	require.Equal(t, config.TraceID.String(), event["trace_id"])
+	require.Equal(t, config.SpanID.String(), event["span_id"])
+	require.NotEmpty(t, event["request_id"])
 }

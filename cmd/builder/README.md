@@ -61,3 +61,9 @@ manifests can keep unversioned entries in that mode.
 The release workflow installs the published builder outside the source tree,
 builds the standalone example, and checks a Prometheus query against a stub
 backend with the resulting binary.
+
+To repeat the release check locally from the repository root, run
+`scripts/verify-standalone-release.sh v0.1.0`. This uses a temporary consumer
+with `GOWORK=off`, verifies the resolved framework and component versions,
+and runs the resulting binary on a temporary loopback port. It requires Go,
+Python 3 and access to the published modules. It leaves the example files unchanged.

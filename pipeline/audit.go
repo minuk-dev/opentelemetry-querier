@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"log/slog"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
@@ -50,6 +52,10 @@ func (p *Pipeline) audit(ctx context.Context, decision auditDecision, err error)
 	}
 	if err != nil {
 		args = append(args, slog.Int("error_code", int(qerror.CodeOf(err))))
+	}
+
+	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
+		args = append(args, slog.String("trace_id", span.TraceID().String()), slog.String("span_id", span.SpanID().String()))
 	}
 
 	if decision.verified {

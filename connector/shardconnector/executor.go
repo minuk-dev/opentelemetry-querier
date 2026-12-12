@@ -62,14 +62,14 @@ func (e *Executor) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Res
 		return nil, err
 	}
 
-	merger := newMerger(e.signal, reductions)
+	merger := newMerger(e.signal, reductions, child.GetLogOptions())
 
 	err = e.execute(ctx, names, child, merger)
 	if err != nil {
 		return nil, err
 	}
 
-	return merger.finish(ctx, child.GetLogOptions())
+	return merger.finish(ctx)
 }
 
 func (e *Executor) direct(ctx context.Context, name string, child *qdata.Query) (*qdata.Result, error) {

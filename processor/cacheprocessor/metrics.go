@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"unicode/utf8"
 
 	pb "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
@@ -30,6 +31,8 @@ type metricRow struct {
 
 type label struct{ key, value string }
 
+func (l label) valid() bool { return utf8.ValidString(l.key) && utf8.ValidString(l.value) }
+
 // Prefer the ordinary protobuf codec for small results. For a large vector,
 // account for backing arrays and copied strings before retaining a snapshot.
 func snapshotMetrics(result *qdata.Result, limit int) (*metricSnapshot, int) {
@@ -55,14 +58,14 @@ func snapshotMetrics(result *qdata.Result, limit int) (*metricSnapshot, int) {
 			seconds: stamp.GetSeconds(), nanos: stamp.GetNanos(), number: point.GetValue().GetDoubleValue(),
 			labelCount: len(attrs)}
 		for _, attr := range attrs {
-			key, value := attr.GetKey(), attr.GetValue().GetStringValue()
+			pair := label{key: attr.GetKey(), value: attr.GetValue().GetStringValue()}
 
-			size += len(key) + len(value)
-			if size > limit {
+			size += len(pair.key) + len(pair.value)
+			if size > limit || !pair.valid() {
 				return nil, 0
 			}
 
-			snap.labels = append(snap.labels, label{key: strings.Clone(key), value: strings.Clone(value)})
+			snap.labels = append(snap.labels, label{key: strings.Clone(pair.key), value: strings.Clone(pair.value)})
 		}
 	}
 	// One check on admission covers exemplars, unknown fields, non-string
@@ -132,7 +135,8 @@ func vectorLayout(input []*qdata.MetricSeries, limit int) (int, int) {
 	count := 0
 
 	for _, series := range input {
-		if len(series.GetPoints()) != 1 || series.GetAttributes() == nil {
+		// The vector path bypasses proto.Marshal, so enforce its string contract.
+		if len(series.GetPoints()) != 1 || series.GetAttributes() == nil || !utf8.ValidString(series.GetName()) {
 			return 0, 0
 		}
 

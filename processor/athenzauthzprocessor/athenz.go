@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/minuk-dev/opentelemetry-querier/component"
+	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/extension/athenzauthextension"
 	"github.com/minuk-dev/opentelemetry-querier/processor"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
@@ -39,6 +40,17 @@ var (
 	errConfig    = errors.New("athenzauthz: invalid authenticator, action, resource prefix or refresh window")
 	errExtension = errors.New("athenzauthz: expected an enabled athenzauth extension")
 )
+
+// The host owns the authenticator. Each pipeline owns its policy cache
+// and stops its own refresh loop before the extension shuts down.
+type policySource interface {
+	auth.ServerAuthenticator
+	Domain() string
+	AllowsIdentity(identity qdata.Identity) bool
+	NewPolicyCache() (athenzauthextension.PolicyCache, error)
+}
+
+var _ policySource = (*athenzauthextension.Authenticator)(nil)
 
 type policyProcessor struct {
 	processor.Base
@@ -79,7 +91,7 @@ func create(_ context.Context, _ component.Settings, cfg component.Config) (proc
 }
 
 func (p *policyProcessor) Start(ctx context.Context, host component.Host) error {
-	source, ok := host.GetComponent("extension", p.config.Authenticator).(*athenzauthextension.Authenticator)
+	source, ok := host.GetComponent("extension", p.config.Authenticator).(policySource)
 	if !ok {
 		return errExtension
 	}
@@ -87,6 +99,10 @@ func (p *policyProcessor) Start(ctx context.Context, host component.Host) error 
 	cache, err := source.NewPolicyCache()
 	if err != nil {
 		return fmt.Errorf("initialize Athenz policy: %w", err)
+	}
+
+	if cache.Update == nil || cache.CheckPolicy == nil {
+		return errExtension
 	}
 
 	err = cache.Update(ctx)

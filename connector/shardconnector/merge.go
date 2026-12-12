@@ -10,14 +10,15 @@ import (
 
 type resultMerger struct {
 	out    *qdata.Result
-	logs   []*qdata.Result
+	logs   logSelection
 	series []*qdata.MetricSeries
 	first  *reduction
 	outer  []*qdata.Aggregate
 }
 
-func newMerger(signal qdata.Signal, aggregates []*qdata.Aggregate) *resultMerger {
+func newMerger(signal qdata.Signal, aggregates []*qdata.Aggregate, options *qdata.LogOptions) *resultMerger {
 	merger := new(resultMerger)
+	merger.logs.options = options
 
 	merger.out = &qdata.Result{Signal: signal}
 	if len(aggregates) > 0 {
@@ -38,17 +39,25 @@ func (m *resultMerger) add(ctx context.Context, part *qdata.Result) error {
 	}
 
 	if m.out.GetSignal() == qdata.SignalLogs {
-		m.logs = append(m.logs, part)
-	} else {
-		m.series = append(m.series, part.GetMetrics().GetSeries()...)
+		return m.logs.add(ctx, part.GetLogs())
 	}
+
+	m.series = append(m.series, part.GetMetrics().GetSeries()...)
 
 	return nil
 }
 
-func (m *resultMerger) finish(ctx context.Context, options *qdata.LogOptions) (*qdata.Result, error) {
+func (m *resultMerger) finish(ctx context.Context) (*qdata.Result, error) {
 	if m.out.GetSignal() == qdata.SignalLogs {
-		m.out.Data = &pb.Result_Logs{Logs: mergeLogs(m.logs, options)}
+		if ctx.Err() != nil {
+			return nil, qerror.UpstreamTransportError(ctx.Err())
+		}
+
+		m.out.Data = &pb.Result_Logs{Logs: m.logs.finish()}
+
+		if ctx.Err() != nil {
+			return nil, qerror.UpstreamTransportError(ctx.Err())
+		}
 
 		return m.out, nil
 	}

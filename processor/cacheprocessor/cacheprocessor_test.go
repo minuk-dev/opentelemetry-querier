@@ -164,3 +164,93 @@ func TestEntryBudget(t *testing.T) {
 
 	require.EqualValues(t, 3, calls.Load())
 }
+
+func TestCustomKeyPreservesIdentityPartitions(t *testing.T) {
+	t.Parallel()
+
+	var cfg cacheprocessor.Config
+
+	cfg.TTL, cfg.MaxBytes, cfg.Key, cfg.RequireVerifiedIdentity = time.Hour, 4096, "common", true
+	cache, err := cacheprocessor.New(cfg)
+	require.NoError(t, err)
+
+	query := &qdata.Query{Plan: qdata.Plan(qdata.SelectNode(qdata.SignalMetrics, nil)),
+		Range: &qdata.TimeRange{End: timestamppb.Now()}}
+	qdata.SetTenantID(query, "team")
+
+	var calls atomic.Int32
+
+	next := countingBackend(&calls)
+	respond := func(result *qdata.Result) (*qdata.Result, error) { return verifyCacheFeedback(t, result) }
+
+	var identity qdata.Identity
+
+	identity.Authority, identity.Principal, identity.Tenant = "idp", "alice", "team"
+	identity.Groups = []string{"blue", "audit"}
+	identity.Roles, identity.Scopes = []string{"read", "write"}, []string{"metrics", "logs"}
+	check := func(id qdata.Identity, want int32) {
+		ctx := qdata.WithIdentity(t.Context(), id)
+		_, err := cache.ProcessDispatch(ctx, query, next, respond)
+		require.NoError(t, err)
+		require.Equal(t, want, calls.Load())
+	}
+	check(identity, 1)
+	identity.Groups = []string{"audit", "blue", "blue"}
+	identity.Roles, identity.Scopes = []string{"write", "read", "read"}, []string{"logs", "metrics"}
+	check(identity, 1)
+
+	variants := []func(*qdata.Identity){
+		func(id *qdata.Identity) { id.Authority = "another" },
+		func(id *qdata.Identity) { id.Principal = "bob" },
+		func(id *qdata.Identity) { id.Roles = []string{"read"} },
+		func(id *qdata.Identity) { id.Scopes = []string{"logs"} },
+		func(id *qdata.Identity) { id.Groups = []string{"blue"} },
+	}
+	unique := int32(1)
+
+	for _, change := range variants {
+		variant := identity
+		change(&variant)
+
+		unique++
+		check(variant, unique)
+	}
+
+	check(identity, unique)
+	identity.Tenant = "different"
+	// Tenant mismatch must bypass both lookup and publication.
+	check(identity, unique+1)
+	check(identity, unique+2)
+	qdata.SetTenantID(query, identity.Tenant)
+	check(identity, unique+3)
+	check(identity, unique+3)
+}
+
+func verifyCacheFeedback(t *testing.T, result *qdata.Result) (*qdata.Result, error) {
+	t.Helper()
+	require.Len(t, result.GetFeedback().GetNotifications(), 1)
+
+	err := t.Context().Err()
+	if err != nil {
+		return nil, fmt.Errorf("response interrupted: %w", err)
+	}
+
+	result.Feedback = nil
+
+	return result, nil
+}
+
+func countingBackend(calls *atomic.Int32) processor.DispatchFunc {
+	return func(ctx context.Context, _ *qdata.Query) (*qdata.Result, error) {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("dispatch interrupted: %w", ctx.Err())
+		}
+
+		calls.Add(1)
+
+		result := &qdata.Result{Signal: qdata.SignalMetrics}
+		qdata.Warn(result, "fresh", "upstream", "test")
+
+		return result, nil
+	}
+}
