@@ -172,7 +172,7 @@ func (c *Connector) execSide(ctx context.Context, parent *qdata.Query, subtree *
 // sides are evaluated over the same window.
 // shortcut: header values remain shared; deep-copy if processors start mutating their contents.
 func subQuery(parent *qdata.Query, subtree *qdata.Node, signal qdata.Signal) *qdata.Query {
-	return &qdata.Query{
+	child := &qdata.Query{
 		Signal:   signal,
 		Context:  parent.GetContext(),
 		Range:    parent.GetRange(),
@@ -182,6 +182,11 @@ func subQuery(parent *qdata.Query, subtree *qdata.Node, signal qdata.Signal) *qd
 		Metadata: maps.Clone(parent.GetMetadata()),
 		Plan:     qdata.Plan(subtree),
 	}
+	if options := parent.GetLogOptions(); signal == qdata.SignalLogs && options != nil {
+		child.LogOptions = &qdata.LogOptions{Limit: options.GetLimit(), Direction: options.GetDirection()}
+	}
+
+	return child
 }
 
 // mergeFeedback copies the side results' notifications onto the joined result so
