@@ -73,7 +73,8 @@ func pipe(terminal string, acceptors ...string) querier.PipelineConfig {
 	var budget pipeline.CostBudget
 
 	return querier.PipelineConfig{
-		QueryBudget: budget, QueryTimeout: 0, Acceptors: acceptors, Processors: nil, Dispatchers: []string{terminal},
+		QueryBudget:  budget,
+		QueryTimeout: 0, AuthorizationAudit: false, Acceptors: acceptors, Processors: nil, Dispatchers: []string{terminal},
 	}
 }
 
@@ -104,7 +105,8 @@ func TestBuildWiresConnectorTargetsBySignal(t *testing.T) {
 		Dispatchers: map[string]map[string]any{"prometheus": {}, "loki": {}},
 		Connectors:  map[string]map[string]any{"crosssignal": {}},
 		Service: querier.ServiceConfig{
-			BackendBreakers: nil, BackendRetries: nil,
+			SharedQuota: nil, BackendBreakers: nil, BackendRetries: nil,
+			Telemetry: false, Concurrency: pipeline.ConcurrencyConfig{PerTenant: 0, Backends: nil, QueueSize: 0},
 			Extensions: nil, Pipelines: map[string]querier.PipelineConfig{
 				"metrics":    pipe("prometheus", "metricsin", "crosssignal"),
 				"logs":       pipe("loki", "logsin", "crosssignal"),
@@ -147,7 +149,8 @@ func TestBuildRejectsNestedConnectorTarget(t *testing.T) {
 		Dispatchers: map[string]map[string]any{"prometheus": {}},
 		Connectors:  map[string]map[string]any{"crosssignal": {}},
 		Service: querier.ServiceConfig{
-			BackendBreakers: nil, BackendRetries: nil,
+			SharedQuota: nil, BackendBreakers: nil, BackendRetries: nil,
+			Telemetry: false, Concurrency: pipeline.ConcurrencyConfig{PerTenant: 0, Backends: nil, QueueSize: 0},
 			Extensions: nil, Pipelines: map[string]querier.PipelineConfig{
 				"metrics":    pipe("prometheus", "metricsin"),
 				"logs/cross": pipe("crosssignal", "otqp", "crosssignal"),
@@ -190,11 +193,12 @@ func TestBuildRejectsNamedSecurityDependency(t *testing.T) {
 		Processors:  map[string]map[string]any{"consumer/tenant-quota": {}},
 		Dispatchers: map[string]map[string]any{"prometheus": {}}, Connectors: nil,
 		Service: querier.ServiceConfig{
-			BackendBreakers: nil, BackendRetries: nil,
+			SharedQuota: nil, BackendBreakers: nil, BackendRetries: nil,
+			Telemetry: false, Concurrency: pipeline.ConcurrencyConfig{PerTenant: 0, Backends: nil, QueueSize: 0},
 			Extensions: nil, Pipelines: map[string]querier.PipelineConfig{
-				"metrics/private": {QueryTimeout: 0,
-					QueryBudget: pipeline.CostBudget{MaxRange: 0, MaxPoints: 0, MaxPlanNodes: 0},
-					Acceptors:   []string{"otqp"}, Processors: []string{"consumer/tenant-quota"},
+				"metrics/private": {QueryBudget: pipeline.CostBudget{MaxRange: 0, MaxPoints: 0, MaxPlanNodes: 0},
+					QueryTimeout: 0, AuthorizationAudit: false,
+					Acceptors: []string{"otqp"}, Processors: []string{"consumer/tenant-quota"},
 					Dispatchers: []string{"prometheus"}},
 			}},
 	}
@@ -221,7 +225,8 @@ func TestBuildRejectsDuplicateConnectorTargets(t *testing.T) {
 		Acceptors:  nil, Processors: nil, Dispatchers: nil,
 		Connectors: map[string]map[string]any{"crosssignal/a": {}},
 		Service: querier.ServiceConfig{
-			BackendBreakers: nil, BackendRetries: nil,
+			SharedQuota: nil, BackendBreakers: nil, BackendRetries: nil,
+			Telemetry: false, Concurrency: pipeline.ConcurrencyConfig{PerTenant: 0, Backends: nil, QueueSize: 0},
 			Extensions: nil, Pipelines: map[string]querier.PipelineConfig{
 				"metrics/a":    pipe("prometheus", "crosssignal/a"),
 				"metrics/b":    pipe("prometheus", "crosssignal/a"),
@@ -248,7 +253,8 @@ func TestBuildBindsEnabledServerAuthenticator(t *testing.T) {
 		Dispatchers: map[string]map[string]any{"backend": {}},
 		Processors:  nil, Connectors: nil,
 		Service: querier.ServiceConfig{
-			BackendBreakers: nil, BackendRetries: nil,
+			SharedQuota: nil, BackendBreakers: nil, BackendRetries: nil,
+			Telemetry: false, Concurrency: pipeline.ConcurrencyConfig{PerTenant: 0, Backends: nil, QueueSize: 0},
 			Extensions: nil, Pipelines: map[string]querier.PipelineConfig{"metrics": pipe("backend", "input")},
 		},
 	}
@@ -266,7 +272,6 @@ func TestBuildBindsEnabledServerAuthenticator(t *testing.T) {
 	_, err = handler.Handle(t.Context(), query)
 	require.NoError(t, err)
 	assert.Equal(t, "acme", qdata.TenantID(query))
-
 	acceptor.PrepareIngress(query, http.Header{"X-Test-Principal": {"alice"}, "X-Scope-Orgid": {"other"}})
 	_, err = handler.Handle(t.Context(), query)
 	require.ErrorContains(t, err, "tenant outside verified scope")

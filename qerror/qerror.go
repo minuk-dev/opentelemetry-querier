@@ -31,6 +31,7 @@ const (
 type Error struct {
 	Code      Code
 	Msg       string
+	Challenge string
 	retryable bool
 }
 
@@ -38,7 +39,7 @@ func (e *Error) Error() string { return e.Msg }
 
 // New builds a coded error.
 func New(code Code, format string, args ...any) *Error {
-	return &Error{Code: code, Msg: fmt.Sprintf(format, args...), retryable: false}
+	return &Error{Code: code, Msg: fmt.Sprintf(format, args...), Challenge: "", retryable: false}
 }
 
 // HTTPStatus maps a Code onto an HTTP status code.
@@ -71,4 +72,12 @@ func CodeOf(err error) Code {
 	}
 
 	return CodeInternal
+}
+
+// SetAuthenticationChallenge adds the challenge carried by an unauthenticated error.
+func SetAuthenticationChallenge(header http.Header, err error) {
+	var coded *Error
+	if errors.As(err, &coded) && coded.Code == CodeUnauthenticated && coded.Challenge != "" {
+		header.Set("WWW-Authenticate", coded.Challenge)
+	}
 }

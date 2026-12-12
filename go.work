@@ -17,6 +17,12 @@ use (
 	./dispatcher/prometheusdispatcher
 	./extension/gatewayauthextension
 	./extension/bearertokenauthextension
+	./extension/athenzauthextension
+	./processor/athenzauthzprocessor
+	./extension/basicauthextension
+	./extension/jwtauthextension
+	./extension/oauthauthextension
+	./processor/scopeauthzprocessor
 	./gen
 	./pipeline
 	./processor

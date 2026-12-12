@@ -94,3 +94,66 @@ counts the final logical outcome after retries. Open circuits return HTTP 502
 or gRPC UNAVAILABLE while other dispatcher IDs remain independent. After the
 open interval, the first conclusive recovery probe wins. Debug logs describe
 transitions and admitted probes.
+
+## Authorization audit events
+
+Enable `authorization_audit: true` on a service pipeline. Querier sends
+`query.authorization` events through its structured logger at INFO. Route
+this event type to an audit sink. The fields include a server-generated
+`request_id` shared by audited connector operands, pipeline, decision, stage
+reason and execution outcome. Principal, authority and tenant appear when
+verified. The event excludes authorization values, raw tokens, query data
+and upstream error text.
+
+## Shared tenant quotas
+
+```yaml
+service:
+  shared_quota:
+    redis_url_file: /run/secrets/querier-redis-url
+    namespace: production
+    timeout: 250ms
+    tenant: {rate: 50, burst: 100}
+    deployment: {rate: 500, burst: 1000}
+```
+
+Use one Redis endpoint and namespace for all replicas and pipelines sharing
+the deployment ceiling. The mounted file contains a Redis connection URL.
+Use `rediss://` for TLS. Redis time drives both buckets. The two token
+charges are atomic, and every top-level query consumes one token from each
+bucket before dispatch. Connector operands reuse the parent admission.
+Over-quota requests return HTTP 429 or gRPC RESOURCE_EXHAUSTED.
+Timeout or unavailability returns 502 or UNAVAILABLE and stops dispatch.
+Omit `shared_quota` to use the local `authratelimit` processor where
+configured. Its bucket is scoped to one processor instance.
+
+## Query concurrency
+
+```yaml
+service:
+  concurrency:
+    per_tenant: 8
+    backends:
+      prometheus/primary: 16
+    queue_size: 32
+```
+
+Caps and queue capacity are shared across pipelines in one process.
+A zero tenant cap disables tenant limiting. A zero queue rejects
+immediately. Otherwise a full queue returns HTTP 429 or gRPC
+RESOURCE_EXHAUSTED. Queued requests use their caller or query deadline.
+The parent holds one verified-tenant slot through connector execution.
+Each storage call takes its configured backend slot. Cache hits only
+take a tenant slot. Slots release after active work ends. Waiters
+compete for a freed slot.
+
+## Query telemetry
+
+Set `service.telemetry: true` to export traces and metrics through OTLP
+gRPC. Configure the collector with `OTEL_EXPORTER_OTLP_ENDPOINT` and the
+standard OTLP exporter variables. Metrics include `querier.query.requests`,
+`querier.query.stage.duration` (seconds, including tenant and backend
+admission latency when configured), `querier.query.in_flight`, and
+`querier.query.cache.lookups`. Only fixed stage and outcome labels are used.
+Inbound W3C trace context is propagated into pipeline and connector spans.
+Query payloads, identity values and error strings are omitted from telemetry.

@@ -52,6 +52,9 @@ type Config struct {
 // the opentelemetry-collector. The type token names the signal the pipeline
 // carries (metrics/logs/traces/profiles).
 type ServiceConfig struct {
+	SharedQuota     *SharedQuotaConfig                `mapstructure:"shared_quota"`
+	Telemetry       bool                              `mapstructure:"telemetry"`
+	Concurrency     pipeline.ConcurrencyConfig        `mapstructure:"concurrency"`
 	Extensions      []string                          `mapstructure:"extensions"`
 	BackendBreakers map[string]pipeline.CircuitConfig `mapstructure:"backend_circuit_breakers"`
 	BackendRetries  map[string]pipeline.RetryConfig   `mapstructure:"backend_retries"`
@@ -60,11 +63,12 @@ type ServiceConfig struct {
 
 // PipelineConfig references component instances by ID, defining processor order.
 type PipelineConfig struct {
-	QueryBudget  pipeline.CostBudget `mapstructure:"query_budget"`
-	QueryTimeout time.Duration       `mapstructure:"query_timeout"`
-	Acceptors    []string            `mapstructure:"acceptors"`
-	Processors   []string            `mapstructure:"processors"`
-	Dispatchers  []string            `mapstructure:"dispatchers"`
+	AuthorizationAudit bool                `mapstructure:"authorization_audit"`
+	QueryBudget        pipeline.CostBudget `mapstructure:"query_budget"`
+	QueryTimeout       time.Duration       `mapstructure:"query_timeout"`
+	Acceptors          []string            `mapstructure:"acceptors"`
+	Processors         []string            `mapstructure:"processors"`
+	Dispatchers        []string            `mapstructure:"dispatchers"`
 }
 
 // LoadConfig reads a YAML config file and structurally decodes it.
@@ -81,14 +85,7 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("querier: parse config %s: %w", path, err)
 	}
 
-	cfg := &Config{
-		Extensions:  nil,
-		Acceptors:   nil,
-		Processors:  nil,
-		Dispatchers: nil,
-		Connectors:  nil,
-		Service:     ServiceConfig{Extensions: nil, BackendBreakers: nil, BackendRetries: nil, Pipelines: nil},
-	}
+	cfg := new(Config)
 
 	err = decodeStrict(tree, cfg)
 	if err != nil {

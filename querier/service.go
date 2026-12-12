@@ -17,6 +17,7 @@ import (
 )
 
 var (
+	errUnknownConcurrencyBackend = errors.New("concurrency references unknown dispatcher")
 	// errAcceptorReused is returned when an acceptor feeds more than one pipeline.
 	errAcceptorReused = errors.New("querier: acceptor may feed only one pipeline")
 	// errUnknownProcessor is returned for a processor type with no factory.
@@ -37,6 +38,9 @@ var (
 // Service is a fully assembled, runnable querier: a set of pipelines and the
 // acceptors that feed them.
 type Service struct {
+	stopTelemetry  func(context.Context) error
+	concurrency    *pipeline.Concurrency
+	quota          *sharedQuota
 	breakers       map[string]*pipeline.CircuitBreaker
 	buildInfo      component.BuildInfo
 	logger         *slog.Logger
@@ -66,7 +70,10 @@ func (h host) GetComponent(kind, name string) any {
 // resolved as a target binding rather than a listener.
 func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Service, error) {
 	svc := &Service{
-		breakers:       nil,
+		stopTelemetry:  nil,
+		concurrency:    nil,
+		quota:          nil,
+		breakers:       make(map[string]*pipeline.CircuitBreaker),
 		buildInfo:      buildInfo,
 		logger:         slog.Default(),
 		pipelines:      nil,
@@ -75,22 +82,18 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 		extensionOrder: nil,
 	}
 
-	svc.breakers = make(map[string]*pipeline.CircuitBreaker)
-
-	for id, circuit := range cfg.Service.BackendBreakers {
-		err := circuit.Validate()
-		if err != nil {
-			return nil, fmt.Errorf("dispatcher %q: %w", id, err)
-		}
-
-		if circuit.FailureThreshold > 0 {
-			svc.breakers[id] = pipeline.NewCircuitBreaker(circuit, svc.logger.With("backend", id))
-		}
+	err := svc.configureAdmission(cfg)
+	if err != nil {
+		return nil, err
 	}
+
+	builtOK := false
+
+	defer svc.closeQuotaOnBuildFailure(&builtOK)
 
 	built := map[string]*pipeline.Pipeline{}
 
-	err := svc.buildExtensions(factories, cfg)
+	err = svc.buildExtensions(factories, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -110,14 +113,19 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 		return nil, err
 	}
 
-	for _, pipe := range built {
-		svc.pipelines = append(svc.pipelines, pipe)
-	}
+	svc.configurePipelines(cfg, built)
 
 	err = svc.wireAcceptors(factories, cfg, built)
 	if err != nil {
 		return nil, err
 	}
+
+	err = svc.configureTelemetry(cfg.Service.Telemetry)
+	if err != nil {
+		return nil, err
+	}
+
+	builtOK = true
 
 	return svc, nil
 }
@@ -175,7 +183,71 @@ func (svc *Service) Shutdown(ctx context.Context) error {
 		}
 	}
 
+	if svc.stopTelemetry != nil {
+		errs = append(errs, svc.stopTelemetry(ctx))
+	}
+
+	if svc.quota != nil {
+		errs = append(errs, svc.quota.client.Close())
+	}
+
 	return errors.Join(errs...)
+}
+
+func (svc *Service) configurePipelines(cfg *Config, built map[string]*pipeline.Pipeline) {
+	for name, pipe := range built {
+		pipelineCfg := cfg.Service.Pipelines[name]
+		pipe.Timeout = pipelineCfg.QueryTimeout
+		pipe.Cost = pipelineCfg.QueryBudget
+
+		pipe.Concurrency = svc.concurrency
+		if svc.quota != nil {
+			pipe.AdmitQuota = svc.quota.admit
+		}
+
+		if pipelineCfg.AuthorizationAudit {
+			pipe.AuditLogger = svc.logger
+		}
+
+		svc.pipelines = append(svc.pipelines, pipe)
+	}
+}
+
+func (svc *Service) configureAdmission(cfg *Config) error {
+	for id, circuit := range cfg.Service.BackendBreakers {
+		err := circuit.Validate()
+		if err != nil {
+			return fmt.Errorf("dispatcher %q: %w", id, err)
+		}
+
+		if circuit.FailureThreshold > 0 {
+			svc.breakers[id] = pipeline.NewCircuitBreaker(circuit, svc.logger.With("backend", id))
+		}
+	}
+
+	for backend := range cfg.Service.Concurrency.Backends {
+		if _, ok := cfg.Dispatchers[backend]; !ok {
+			return fmt.Errorf("%w %q", errUnknownConcurrencyBackend, backend)
+		}
+	}
+
+	concurrency, err := pipeline.NewConcurrency(cfg.Service.Concurrency)
+	if err != nil {
+		return fmt.Errorf("configure concurrency: %w", err)
+	}
+
+	svc.concurrency = concurrency
+
+	if cfg.Service.SharedQuota != nil {
+		quota, err := newSharedQuota(*cfg.Service.SharedQuota)
+		if err != nil {
+			return err
+		}
+
+		svc.quota = quota
+	}
+
+	return nil
 }
 
 // isConnectorID reports whether idStr names a connector (declared in the
@@ -204,8 +276,6 @@ func (svc *Service) buildLeafPipelines(factories Factories, cfg *Config, built m
 		}
 
 		built[name] = pipeline.New(name, procs, disp)
-		built[name].Timeout = pipelineCfg.QueryTimeout
-		built[name].Cost = pipelineCfg.QueryBudget
 	}
 
 	return nil
@@ -283,8 +353,7 @@ func (svc *Service) buildConnectorPipelines(
 		}
 
 		built[name] = pipeline.New(name, procs, conn)
-		built[name].Timeout = pipelineCfg.QueryTimeout
-		built[name].Cost = pipelineCfg.QueryBudget
+		built[name].Connector = true
 	}
 
 	return nil
@@ -422,7 +491,7 @@ func (svc *Service) buildDispatcher(factories Factories, cfg *Config, idStr stri
 		disp = breaker.Wrap(disp)
 	}
 
-	return disp, nil
+	return svc.concurrency.WrapBackend(idStr, disp), nil
 }
 
 func (svc *Service) buildAcceptor(
