@@ -293,7 +293,7 @@ type lokiData struct {
 }
 
 type lokiStream struct {
-	Stream map[string]string `json:"stream"`
+	Stream json.RawMessage `json:"stream"`
 	// Values entries are [unixNano, line] and, on Loki 3.x, may carry a third
 	// element: an object of structured metadata. Decoding each element as a raw
 	// message tolerates that extra element instead of failing the whole response.
@@ -347,8 +347,8 @@ func (d *Dispatcher) streamsResult(raw json.RawMessage) (*qdata.Result, error) {
 
 	for _, stream := range streams {
 		labels := &qdata.KeyValueList{}
-		for key, value := range stream.Stream {
-			qdata.AttrPutString(labels, key, value)
+		if stream.Stream != nil && !mergeMetadata(stream.Stream, labels) {
+			return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: malformed stream labels")
 		}
 
 		for _, entry := range stream.Values {

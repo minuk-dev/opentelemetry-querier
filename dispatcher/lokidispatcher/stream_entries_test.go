@@ -44,6 +44,8 @@ func TestMalformedStreamContainers(t *testing.T) {
 
 	for name, payload := range map[string]string{
 		"null": "null", "null stream": "[null]", "null values": `[{"values":null}]`,
+		"null labels":         `[{"stream":null,"values":[["1","hello"]]}]`,
+		"null label":          `[{"stream":{"job":null},"values":[["1","hello"]]}]`,
 		"missing after valid": `[{"values":[["1","hello"]]},{}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
