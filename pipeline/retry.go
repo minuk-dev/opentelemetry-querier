@@ -58,7 +58,7 @@ func (d retryDispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*qda
 			return nil, queryContextError(ctx)
 		}
 
-		result, err := d.Dispatcher.Dispatch(ctx, query)
+		result, err := checkedResult(d.Dispatcher.Dispatch(ctx, query))
 		if ctx.Err() != nil {
 			return nil, queryContextError(ctx)
 		}

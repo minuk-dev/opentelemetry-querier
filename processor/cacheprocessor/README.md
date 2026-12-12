@@ -64,6 +64,6 @@ Large single-point metric vectors with numeric samples and string labels can
 use an immutable scalar snapshot. Admission checks that reconstruction is
 protobuf-equivalent, including unknown fields. Other shapes use protobuf
 bytes. A snapshot is charged at least the encoded size and includes its
-array storage and copied strings. Each hit builds caller-owned messages.
+array storage and copied strings. Hits and concurrent callers sharing a miss each get caller-owned messages.
 This trades extra work during admission for fewer allocations on repeat reads.
-Benchmark with `go test -bench VectorHit -benchmem` in this module.
+Benchmark with `go test -bench Vector -benchmem` in this module.

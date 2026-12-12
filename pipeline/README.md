@@ -102,8 +102,10 @@ Enable `authorization_audit: true` on a service pipeline. Querier sends
 this event type to an audit sink. The fields include a server-generated
 `request_id` shared by audited connector operands, pipeline, decision, stage
 reason and execution outcome. Principal, authority and tenant appear when
-verified. The event excludes authorization values, raw tokens, query data
-and upstream error text.
+verified. A valid active span adds `trace_id` and `span_id` to locate the
+individual decision within a trace. Use the server-generated request ID
+for request identity, since trace context can come from a client. The event
+excludes authorization values, raw tokens, query data and upstream error text.
 
 ## Shared tenant quotas
 
@@ -144,8 +146,9 @@ immediately. Otherwise a full queue returns HTTP 429 or gRPC
 RESOURCE_EXHAUSTED. Queued requests use their caller or query deadline.
 The parent holds one verified-tenant slot through connector execution.
 Each storage call takes its configured backend slot. Cache hits only
-take a tenant slot. Slots release after active work ends. Waiters
-compete for a freed slot.
+take a tenant slot. Slots release after active work ends. A freed slot goes directly
+to the oldest waiter for the same tenant or backend. Canceling a waiter
+removes it from the shared queue without losing a slot.
 
 ## Query telemetry
 
@@ -157,3 +160,5 @@ admission latency when configured), `querier.query.in_flight`, and
 `querier.query.cache.lookups`. Only fixed stage and outcome labels are used.
 Inbound W3C trace context is propagated into pipeline and connector spans.
 Query payloads, identity values and error strings are omitted from telemetry.
+
+A dispatcher returning neither a result nor an error counts as unavailable, including during recovery probes.

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
@@ -136,4 +137,120 @@ func BenchmarkVectorHit(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestSharedVectorMissIsolation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var cfg cacheprocessor.Config
+
+		cfg.TTL, cfg.MaxBytes = time.Minute, 1<<20
+		cache, err := cacheprocessor.New(cfg)
+		require.NoError(t, err)
+
+		query := &qdata.Query{Plan: qdata.Plan(qdata.SelectNode(qdata.SignalMetrics, nil)),
+			Range: &qdata.TimeRange{End: timestamppb.Now()}}
+		qdata.SetTenantID(query, "tenant")
+
+		source := vector(100)
+		release := make(chan struct{})
+
+		var calls atomic.Int32
+
+		next := func(ctx context.Context, _ *qdata.Query) (*qdata.Result, error) {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("dispatch interrupted: %w", ctx.Err())
+			}
+
+			calls.Add(1)
+			<-release
+
+			return source, nil
+		}
+		respond := func(result *qdata.Result) (*qdata.Result, error) { return result, nil }
+		results := make(chan *qdata.Result, 2)
+
+		for range 2 {
+			go func() {
+				result, err := cache.ProcessDispatch(t.Context(), query, next, respond)
+				if err != nil {
+					t.Error(err)
+				}
+
+				results <- result
+			}()
+		}
+
+		synctest.Wait()
+		close(release)
+
+		first, second := <-results, <-results
+		require.True(t, proto.Equal(first, source))
+		first.GetMetrics().GetSeries()[0].Points[0].End.Seconds = 0
+
+		require.True(t, proto.Equal(second, vector(100)))
+		hit, err := cache.ProcessDispatch(t.Context(), query, next, respond)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(hit, vector(100)))
+		require.EqualValues(t, 1, calls.Load())
+	})
+}
+
+func BenchmarkVectorMiss(b *testing.B) {
+	var cfg cacheprocessor.Config
+
+	cfg.TTL, cfg.MaxBytes = time.Hour, 64<<20
+	cache, err := cacheprocessor.New(cfg)
+	require.NoError(b, err)
+
+	data := vector(10000)
+	query := &qdata.Query{Plan: qdata.Plan(qdata.SelectNode(qdata.SignalMetrics, nil)),
+		Range: &qdata.TimeRange{End: timestamppb.Now()}}
+	qdata.SetTenantID(query, "team")
+
+	next := func(context.Context, *qdata.Query) (*qdata.Result, error) { return data, nil }
+	respond := func(result *qdata.Result) (*qdata.Result, error) { return result, nil }
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		query.Range.End.Seconds++
+
+		_, err := cache.ProcessDispatch(b.Context(), query, next, respond)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestInvalidVectorBypassesCache(t *testing.T) {
+	t.Parallel()
+
+	var cfg cacheprocessor.Config
+
+	cfg.TTL, cfg.MaxBytes = time.Hour, 1<<20
+	cache, err := cacheprocessor.New(cfg)
+	require.NoError(t, err)
+
+	data := vector(100)
+	data.GetMetrics().GetSeries()[0].Name = string([]byte{0xff})
+	query := &qdata.Query{Plan: qdata.Plan(qdata.SelectNode(qdata.SignalMetrics, nil)),
+		Range: &qdata.TimeRange{End: timestamppb.Now()}}
+	qdata.SetTenantID(query, "team")
+
+	var calls atomic.Int32
+
+	next := func(context.Context, *qdata.Query) (*qdata.Result, error) {
+		calls.Add(1)
+
+		return data, nil
+	}
+
+	respond := func(result *qdata.Result) (*qdata.Result, error) { return result, nil }
+	for range 2 {
+		_, err = cache.ProcessDispatch(t.Context(), query, next, respond)
+		require.NoError(t, err)
+	}
+
+	require.EqualValues(t, 2, calls.Load())
 }

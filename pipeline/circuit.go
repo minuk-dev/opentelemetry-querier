@@ -85,7 +85,8 @@ func (d circuitDispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*q
 		return nil, qerror.New(qerror.CodeUnavailable, "backend circuit is open")
 	}
 
-	result, err := d.Dispatcher.Dispatch(ctx, query)
+	result, err := checkedResult(d.Dispatcher.Dispatch(ctx, query))
+
 	d.breaker.record(epoch, err, ctx.Err() != nil)
 
 	if err != nil {
