@@ -37,6 +37,7 @@ type quotaAdmittedKey struct{}
 
 // Pipeline is an ordered processor chain terminated by a dispatcher.
 type Pipeline struct {
+	startFailed bool
 	Cost        CostBudget
 	Concurrency *Concurrency
 	Telemetry   *Telemetry
@@ -55,7 +56,8 @@ func New(name string, processors []processor.Processor, disp dispatcher.Dispatch
 	var budget CostBudget
 
 	return &Pipeline{
-		Name: name, Timeout: 0, Concurrency: nil, Telemetry: nil, Connector: false, AuditLogger: nil,
+		startFailed: false,
+		Name:        name, Timeout: 0, Concurrency: nil, Telemetry: nil, Connector: false, AuditLogger: nil,
 		Cost: budget, AdmitQuota: nil, Processors: processors, Dispatcher: disp,
 	}
 }
@@ -84,6 +86,8 @@ func queryContextError(ctx context.Context) error {
 // separately since they call back into Handle). Components are started in
 // dispatcher-to-front order so downstream is ready before upstream.
 func (p *Pipeline) Start(ctx context.Context, host component.Host) error {
+	p.startFailed = true
+
 	err := processor.ValidateOrder(p.Processors)
 	if err != nil {
 		return fmt.Errorf("pipeline %q: %w", p.Name, err)
@@ -94,21 +98,38 @@ func (p *Pipeline) Start(ctx context.Context, host component.Host) error {
 		return fmt.Errorf("pipeline %q: start dispatcher: %w", p.Name, err)
 	}
 
-	for i := len(p.Processors) - 1; i >= 0; i-- {
-		err := p.Processors[i].Start(ctx, host)
+	for index := len(p.Processors) - 1; index >= 0; index-- {
+		err := p.Processors[index].Start(ctx, host)
 		if err != nil {
-			return fmt.Errorf("pipeline %q: start processor: %w", p.Name, err)
+			const rollbackTimeout = 10 * time.Second
+
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+			defer cancel()
+
+			return errors.Join(fmt.Errorf("pipeline %q: start processor: %w", p.Name, err), p.shutdownFrom(cleanup, index+1))
 		}
 	}
+
+	p.startFailed = false
 
 	return nil
 }
 
 // Shutdown stops the processor chain and dispatcher in front-to-dispatcher order.
 func (p *Pipeline) Shutdown(ctx context.Context) error {
+	if p.startFailed {
+		return nil
+	}
+
+	return p.shutdownFrom(ctx, 0)
+}
+
+func (p *Pipeline) shutdownFrom(ctx context.Context, first int) error {
 	var failures []error
 
-	for index, proc := range p.Processors {
+	for index := first; index < len(p.Processors); index++ {
+		proc := p.Processors[index]
+
 		err := proc.Shutdown(ctx)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("pipeline %q: shutdown processor %d (%T): %w", p.Name, index, proc, err))
