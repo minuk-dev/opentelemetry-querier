@@ -12,7 +12,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Executor plans one logical request and executes the selected leaf pipelines.
@@ -40,14 +39,22 @@ func (e *Executor) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Res
 		return nil, err
 	}
 
+	err = e.checkLogs(names, query.GetLogOptions())
+	if err != nil {
+		return nil, err
+	}
+
 	if len(names) == 1 {
 		result, handleErr := e.targets[names[0]].Handle(ctx, proto.CloneOf(query))
 		if handleErr != nil {
 			return nil, fmt.Errorf("shard %q: %w", names[0], handleErr)
 		}
 
-		if items(result) > e.cfg.MaxItems {
-			return nil, tooLarge()
+		var budget resultBudget
+
+		err = budget.add(e, result)
+		if err != nil {
+			return nil, err
 		}
 
 		return result, nil
@@ -96,47 +103,48 @@ func (e *Executor) route(query *qdata.Query) ([]string, error) {
 	return slices.Compact(names), nil
 }
 
-// Pin implicit instant evaluations once. Otherwise each leaf uses its own
-// clock and the final reduction groups points from one query into separate steps.
-func pinEvaluationTime(query *qdata.Query) {
-	if query.GetContext() != qdata.ContextInstant || query.GetRange().GetEnd() != nil {
-		return
+func (e *Executor) checkLogs(names []string, options *qdata.LogOptions) error {
+	if e.signal != qdata.SignalLogs {
+		return nil
 	}
 
-	if query.GetRange() == nil {
-		query.Range = new(qdata.TimeRange)
+	for _, name := range names {
+		target, ok := e.targets[name].(interface {
+			ValidateLogOptions(options *qdata.LogOptions) error
+		})
+		if ok {
+			err := target.ValidateLogOptions(proto.CloneOf(options))
+			if err != nil {
+				return fmt.Errorf("shard %q: %w", name, err)
+			}
+		}
 	}
 
-	query.Range.End = timestamppb.Now()
-	qdata.SetMetadata(query, qdata.MetadataImplicitEvaluationTime, "true")
+	return nil
 }
 
-func plan(child *qdata.Query, signal qdata.Signal) ([]*qdata.Aggregate, error) {
-	node := child.GetPlan().GetRoot()
+type resultBudget struct {
+	items atomic.Int64
+	bytes atomic.Int64
+}
 
-	var reductions []*qdata.Aggregate
-
-	for node.GetAggregate() != nil {
-		agg := node.GetAggregate()
-		if signal != qdata.SignalMetrics || !supported(agg) {
-			return nil, qerror.New(qerror.CodeInvalidArgument, "shard: unsupported aggregation %s", agg.GetOp())
-		}
-
-		reductions = append(reductions, agg)
-		node = agg.GetInput()
-	}
-	// A per-series time function can be pushed down when a complete series
-	// belongs to one shard. Cross-series operations need global evaluation.
-	simpleWindow := signal == qdata.SignalMetrics && node.GetTimeAgg().GetInput().GetSelect() != nil
-	if node.GetSelect() == nil && !simpleWindow {
-		return nil, qerror.New(qerror.CodeInvalidArgument, "shard: unsupported distributed expression")
+func (budget *resultBudget) add(executor *Executor, result *qdata.Result) error {
+	meta := result.GetLogs().GetSearchMetadata()
+	if executor.signal == qdata.SignalMetrics && result.GetMetrics() == nil ||
+		executor.signal == qdata.SignalLogs && result.GetLogs() == nil ||
+		meta.GetTimedOut() || meta.GetShards().GetFailed() > 0 {
+		return invalidResult()
 	}
 
-	child.Plan = qdata.Plan(node)
+	if budget.items.Add(int64(items(result))) > int64(executor.cfg.MaxItems) {
+		return tooLarge()
+	}
 
-	slices.Reverse(reductions)
+	if budget.bytes.Add(int64(proto.Size(result))) > executor.cfg.MaxBytes {
+		return qerror.New(qerror.CodeResourceExhausted, "shard: combined result exceeds max_bytes")
+	}
 
-	return reductions, nil
+	return nil
 }
 
 func tooLarge() error {
@@ -167,7 +175,7 @@ func (e *Executor) execute(parent context.Context, names []string, child *qdata.
 
 	var (
 		workers sync.WaitGroup
-		count   atomic.Int64
+		budget  resultBudget
 	)
 
 	for range min(e.cfg.Parallelism, len(names)) {
@@ -186,8 +194,9 @@ func (e *Executor) execute(parent context.Context, names []string, child *qdata.
 					return
 				}
 
-				if count.Add(int64(items(result))) > int64(e.cfg.MaxItems) {
-					cancel(tooLarge())
+				err = budget.add(e, result)
+				if err != nil {
+					cancel(fmt.Errorf("shard %q: %w", name, err))
 
 					return
 				}

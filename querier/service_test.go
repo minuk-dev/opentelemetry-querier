@@ -123,7 +123,7 @@ func TestBuildWiresConnectorTargetsBySignal(t *testing.T) {
 	assert.Contains(t, captured, qdata.SignalLogs)
 }
 
-func TestBuildRejectsNestedConnectorTarget(t *testing.T) {
+func TestBuildRejectsConnectorCycle(t *testing.T) {
 	t.Parallel()
 
 	var captured map[qdata.Signal]pipeline.Handler
@@ -141,7 +141,7 @@ func TestBuildRejectsNestedConnectorTarget(t *testing.T) {
 	}
 
 	// "logs/cross" is connector-terminated yet lists the connector as its own
-	// source — a nested connector target, which must be rejected.
+	// source — a cycle, which must be rejected.
 	cfg := &querier.Config{
 		Extensions:  nil,
 		Acceptors:   map[string]map[string]any{"otqp": {}, "metricsin": {}},
@@ -158,7 +158,7 @@ func TestBuildRejectsNestedConnectorTarget(t *testing.T) {
 	}
 
 	_, err = querier.Build(factories, cfg, buildInfo())
-	require.ErrorContains(t, err, "leaf pipeline")
+	require.ErrorContains(t, err, "pipeline cycle")
 }
 
 type tenantConsumer struct {

@@ -14,7 +14,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
 	"github.com/minuk-dev/opentelemetry-querier/pipeline"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
-	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
 // Config selects independently registered routing and fallback implementations.
@@ -24,6 +23,7 @@ type Config struct {
 	DefaultShard string  `mapstructure:"default_shard"`
 	Parallelism  int     `mapstructure:"parallelism"`
 	MaxItems     int     `mapstructure:"max_items"`
+	MaxBytes     int64   `mapstructure:"max_bytes"`
 }
 
 // Routing describes the default label partition or selects a custom strategy.
@@ -69,20 +69,36 @@ func (*factory) CreateDefaultConfig() component.Config {
 	cfg.Parallelism = 4
 	cfg.MaxItems = 100000
 
+	const defaultMaxBytes = 64 << 20
+
+	cfg.MaxBytes = defaultMaxBytes
+
 	return cfg
 }
 
-func (*factory) CreateConnector(
-	context.Context, component.Settings, component.Config, map[qdata.Signal]pipeline.Handler,
+// CreateConnector adapts unqualified pipeline IDs for callers using the
+// single-target-per-signal API. Service assembly passes full IDs instead.
+func (f *factory) CreateConnector(
+	ctx context.Context, settings component.Settings, raw component.Config, targets map[qdata.Signal]pipeline.Handler,
 ) (connector.Connector, error) {
-	return nil, fmt.Errorf("%w: named pipelines required", errConfig)
+	named := make(map[string]pipeline.Handler, len(targets))
+	for signal, target := range targets {
+		name := map[qdata.Signal]string{qdata.SignalMetrics: "metrics", qdata.SignalLogs: "logs"}[signal]
+		if name == "" {
+			return nil, fmt.Errorf("%w: unsupported signal %s", errConfig, signal)
+		}
+
+		named[name] = target
+	}
+
+	return f.CreateNamedConnector(ctx, settings, raw, named)
 }
 
 func (f *factory) CreateNamedConnector(
 	_ context.Context, _ component.Settings, raw component.Config, targets map[string]pipeline.Handler,
 ) (connector.Connector, error) {
 	cfg, ok := raw.(*Config)
-	if !ok || cfg == nil || cfg.Parallelism <= 0 || cfg.MaxItems <= 0 {
+	if !ok || cfg == nil || cfg.Parallelism <= 0 || cfg.MaxItems <= 0 || cfg.MaxBytes <= 0 {
 		return nil, errConfig
 	}
 
@@ -126,6 +142,15 @@ func targetSignal(targets map[string]pipeline.Handler) (qdata.Signal, error) {
 	return signal, nil
 }
 
+// ValidateInput rejects cross-signal sharding at assembly time.
+func (e *Executor) ValidateInput(signal qdata.Signal) error {
+	if signal != e.signal {
+		return fmt.Errorf("%w: input %s does not match targets %s", errConfig, signal, e.signal)
+	}
+
+	return nil
+}
+
 func (e *Executor) configure() error {
 	route := e.cfg.Strategy
 	if route.Type == "label" {
@@ -163,46 +188,6 @@ func (e *Executor) configureFallback() error {
 	default:
 		if e.policy == nil {
 			return fmt.Errorf("%w: unknown policy %q", errConfig, e.cfg.Fallback)
-		}
-	}
-
-	return nil
-}
-
-type builtinPolicy Config
-
-func (p builtinPolicy) Resolve(_ *qdata.Query, names []string) ([]string, error) {
-	switch p.Fallback {
-	case "fan_out":
-		return names, nil
-	case "default_shard":
-		return []string{p.DefaultShard}, nil
-	default:
-		return nil, qerror.New(qerror.CodeInvalidArgument, "shard: no deterministic route")
-	}
-}
-
-// Select prunes only on a provable equality. Other matchers stay on the query.
-func (r Routing) Select(query *qdata.Query, _ []string) []string {
-	node := query.GetPlan().GetRoot()
-	for node.GetAggregate() != nil {
-		node = node.GetAggregate().GetInput()
-	}
-
-	if node.GetTimeAgg() != nil {
-		node = node.GetTimeAgg().GetInput()
-	}
-
-	matchers, ok := qdata.FlattenConjunction([]*qdata.Predicate{node.GetSelect().GetFilter()})
-	if !ok {
-		return nil
-	}
-
-	for _, matcher := range matchers {
-		if matcher.GetName() == r.Label && matcher.GetOp() == qdata.MatchEqual {
-			if name, exists := r.Routes[matcher.GetValue()]; exists {
-				return []string{name}
-			}
 		}
 	}
 

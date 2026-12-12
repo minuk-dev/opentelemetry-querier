@@ -251,3 +251,55 @@ func TestBoundsAndUnsupportedPlans(t *testing.T) {
 	_, err = instance.Dispatch(t.Context(), query)
 	require.Equal(t, qerror.CodeInvalidArgument, qerror.CodeOf(err))
 }
+
+func TestIncompleteLogsAreNeverSuccessful(t *testing.T) {
+	t.Parallel()
+	cfg := config(t)
+	cfg.Strategy.Routes = map[string]string{"seoul": "logs/a", "busan": "logs/b"}
+
+	partial := &qdata.Result{Signal: qdata.SignalLogs, Data: &pb.Result_Logs{Logs: &qdata.Logs{
+		SearchMetadata: &pb.SearchMetadata{TimedOut: new(true)},
+	}}}
+	for _, result := range []*qdata.Result{partial, metrics(), nil} {
+		worker := build(t, shardconnector.NewFactory(), cfg, map[string]pipeline.Handler{
+			"logs/a": respond(result), "logs/b": respond(result),
+		})
+
+		for _, filter := range []*qdata.Predicate{match("seoul", qdata.MatchEqual), nil} {
+			query := &qdata.Query{Signal: qdata.SignalLogs, Plan: qdata.Plan(qdata.SelectNode(qdata.SignalLogs, filter))}
+			got, err := worker.Dispatch(t.Context(), query)
+			require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
+			require.Nil(t, got)
+		}
+	}
+}
+
+func TestCombinedByteLimit(t *testing.T) {
+	t.Parallel()
+	cfg := config(t)
+	data := metrics(series("api", "test", 1))
+	cfg.MaxBytes = int64(proto.Size(data))
+	worker := build(t, shardconnector.NewFactory(), cfg, map[string]pipeline.Handler{
+		east: respond(data), west: respond(data),
+	})
+	_, err := worker.Dispatch(t.Context(), selectQuery(match("seoul", qdata.MatchEqual)))
+	require.NoError(t, err)
+	_, err = worker.Dispatch(t.Context(), selectQuery(nil))
+	require.Equal(t, qerror.CodeResourceExhausted, qerror.CodeOf(err))
+}
+
+func TestSignalFactoryAdapter(t *testing.T) {
+	t.Parallel()
+	cfg := config(t)
+	cfg.Strategy.Routes = map[string]string{"seoul": "metrics"}
+
+	var settings component.Settings
+
+	factory := shardconnector.NewFactory()
+	worker, err := factory.CreateConnector(t.Context(), settings, cfg, map[qdata.Signal]pipeline.Handler{
+		qdata.SignalMetrics: respond(metrics()),
+	})
+	require.NoError(t, err)
+	_, err = worker.Dispatch(t.Context(), selectQuery(nil))
+	require.NoError(t, err)
+}

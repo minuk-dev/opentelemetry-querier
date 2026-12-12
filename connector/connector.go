@@ -27,6 +27,11 @@ type Connector interface {
 	dispatcher.Dispatcher
 }
 
+// InputValidator lets an assembled connector check its input against resolved targets.
+type InputValidator interface {
+	ValidateInput(signal qdata.Signal) error
+}
+
 // Factory creates Connectors of a single type (cf. connector.Factory).
 type Factory interface {
 	component.Factory

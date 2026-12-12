@@ -222,3 +222,53 @@ func TestInvalidGroupingLabelFails(t *testing.T) {
 	require.Nil(t, result)
 	require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
 }
+
+func TestTopKReplacementAndEmptySelection(t *testing.T) {
+	t.Parallel()
+	worker := build(t, shardconnector.NewFactory(), config(t), map[string]pipeline.Handler{
+		east: respond(metrics(series("a", "east", math.NaN()), series("b", "east", 3))),
+		west: respond(metrics(series("c", "west", 3), series("d", "west", 4))),
+	})
+
+	for count, want := range map[int][]string{0: {}, 1: {"d"}, 2: {"d", "b"}, 4: {"d", "b", "c", "a"}} {
+		query := selectQuery(nil)
+		query.Plan = qdata.Plan(qdata.AggregateNode(qdata.AggTopK, nil, nil, float64(count), query.GetPlan().GetRoot()))
+		result, err := worker.Dispatch(t.Context(), query)
+		require.NoError(t, err)
+
+		rows := result.GetMetrics().GetSeries()
+		require.Len(t, rows, len(want))
+
+		for index, label := range want {
+			attr, ok := qdata.AttrGet(rows[index].GetAttributes(), "job")
+			require.True(t, ok)
+			require.Equal(t, label, attr.GetStringValue())
+		}
+	}
+}
+
+func TestGroupingDoesNotMutateSource(t *testing.T) {
+	t.Parallel()
+
+	source := series("api", "east", 1)
+	qdata.AttrPutString(source.Attributes, "__name__", "original")
+
+	target := pipeline.HandlerFunc(func(context.Context, *qdata.Query) (*qdata.Result, error) {
+		return metrics(source), nil
+	})
+	worker := build(t, shardconnector.NewFactory(), config(t), map[string]pipeline.Handler{
+		east: target, west: respond(metrics()),
+	})
+	query := selectQuery(nil)
+	keys := []string{"job", "__name__"}
+	query.Plan = qdata.Plan(qdata.AggregateNode(qdata.AggSum, keys, nil, 0, query.GetPlan().GetRoot()))
+	result, err := worker.Dispatch(t.Context(), query)
+	require.NoError(t, err)
+	qdata.AttrPutString(result.GetMetrics().GetSeries()[0].GetAttributes(), "job", "changed")
+
+	for key, want := range map[string]string{"job": "api", "__name__": "original"} {
+		value, ok := qdata.AttrGet(source.GetAttributes(), key)
+		require.True(t, ok)
+		require.Equal(t, want, value.GetStringValue())
+	}
+}

@@ -1,9 +1,14 @@
 # Shard connector
 
 Use `shard` when a single signal is partitioned across storage backends. Each
-target is a complete leaf pipeline. Use disjoint partitions with stable ownership
+target is a complete pipeline. Use disjoint partitions with stable ownership
 of each full series or log record. Replicas would double-count data. Keep the
 partition label in the stored data and keep the route map in sync with ingestion.
+
+The input signal must match all targets. A cross-signal connector can feed
+a shard connector through a signal-specific pipeline. Cycles are rejected
+during assembly. Shared pipelines start once, downstream first, and stop in
+reverse order.
 
 ## Try the two-shard example
 
@@ -53,6 +58,9 @@ IDs are rejected. Each target receives a separate copy of the authorized query.
 - `parallelism` (default 4) caps workers per request. Leaf limits, tenant
   admission, cancellation and the parent deadline remain in force. A shard
   error cancels peer work and fails the request without fallback.
+- `max_bytes` (default 64 MiB) limits the combined encoded protobuf size of
+  shard responses, including labels and feedback. It is checked on each completed
+  response, so retain backend limits for concurrent reads and decoding.
 - `max_items` (default 100000) bounds combined input before aggregation.
   Each metric point, empty series or log record counts as one item. Configure
   per-backend response limits too, as each backend materializes its response.
@@ -62,9 +70,12 @@ IDs are rejected. Each target receives a separate copy of the authorized query.
   and `topk` per evaluation timestamp with `by` or `without` grouping. This
   transfers more points than shard-local pre-aggregation, but retains every
   candidate for nested rankings and weights averages by sample count.
+  Each group and step keeps one accumulator or at most k ranked candidates.
   Ties use target ID order followed by series order. Other distributed
   expressions are rejected before dispatch.
 - Log selections use a stable timestamp merge with a global request limit.
+  Incomplete responses fail both exact and multi-target routes. Explicit direction
+  and limit are checked against built-in log backends before fan-out.
   Use the same default ordering on all shards (backward when unspecified)
   and compatible per-shard limits. Each shard must supply enough records for
   the requested global limit. This connector does not deduplicate replicas.
