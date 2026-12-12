@@ -50,4 +50,20 @@ jobs:
             rm -f "$dir/coverage.tmp"
             echo "::endgroup::"
           done
+      # A delayed rerun can have a stale merge ref even with cancellation.
+      - name: verify coverage still belongs to the current revision
+        if: github.event_name == 'pull_request'
+        id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.head.sha + " " + .base.ref')
+          if [[ "$current" == "$HEAD_SHA $BASE_REF" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: k1LoW/octocov-action@v1
+        if: github.event_name != 'pull_request' || steps.revision.outputs.current == 'true'
