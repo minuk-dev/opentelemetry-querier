@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"math"
+	"math/bits"
 	"slices"
 	"time"
 
@@ -173,7 +174,11 @@ func reduce(ctx context.Context, input []*qdata.MetricSeries, agg *qdata.Aggrega
 			return nil, qerror.UpstreamTransportError(ctx.Err())
 		}
 
-		labels := groupKey(series, agg)
+		labels, err := groupKey(series, agg)
+		if err != nil {
+			return nil, err
+		}
+
 		for _, point := range series.GetPoints() {
 			_, numeric := point.GetValue().GetValue().(*pb.Value_DoubleValue)
 			if !numeric || !point.GetEnd().IsValid() {
@@ -195,11 +200,15 @@ func reduce(ctx context.Context, input []*qdata.MetricSeries, agg *qdata.Aggrega
 }
 
 // Length-delimited protobuf fields avoid delimiter collisions in label values.
-func groupKey(series *qdata.MetricSeries, agg *qdata.Aggregate) string {
+func groupKey(series *qdata.MetricSeries, agg *qdata.Aggregate) (string, error) {
 	labels := groupLabels(series, agg)
-	encoded, _ := proto.Marshal(labels)
 
-	return string(encoded)
+	encoded, err := proto.Marshal(labels)
+	if err != nil {
+		return "", invalidResult()
+	}
+
+	return string(encoded), nil
 }
 
 func groupLabels(series *qdata.MetricSeries, agg *qdata.Aggregate) *qdata.KeyValueList {
@@ -215,7 +224,7 @@ func groupLabels(series *qdata.MetricSeries, agg *qdata.Aggregate) *qdata.KeyVal
 		}
 
 		if keep {
-			labels.Values = append(labels.Values, attr)
+			labels.Values = append(labels.Values, proto.CloneOf(attr))
 		}
 	}
 
@@ -285,37 +294,67 @@ func topK(bucket []sample, count int) []sample {
 }
 
 func fold(operator qdata.AggOp, bucket []sample) float64 {
-	if operator == qdata.AggCount {
+	switch operator {
+	case qdata.AggCount:
 		return float64(len(bucket))
+	case qdata.AggSum, qdata.AggAvg:
+		divisor := 1.0
+		if operator == qdata.AggAvg {
+			divisor = float64(len(bucket))
+		}
+
+		return total(bucket, divisor)
 	}
 
 	value := bucket[0].number()
 	for _, item := range bucket[1:] {
 		number := item.number()
-
-		value = accumulate(operator, value, number)
-	}
-
-	if operator == qdata.AggAvg {
-		return value / float64(len(bucket))
+		if math.IsNaN(value) || operator == qdata.AggMin && number < value || operator == qdata.AggMax && number > value {
+			value = number
+		}
 	}
 
 	return value
 }
 
-func accumulate(operator qdata.AggOp, value, number float64) float64 {
-	switch operator {
-	case qdata.AggMin:
-		if math.IsNaN(value) || number < value {
-			return number
+// Neumaier summation retains small contributions when shard values nearly
+// cancel. Only rescale on overflow, so tiny samples keep their precision.
+func total(bucket []sample, divisor float64) float64 {
+	sum, overflow := compensated(bucket, 1)
+	if !overflow {
+		return sum / divisor
+	}
+	// A power of two leaves enough headroom for every finite intermediate.
+	scale := math.Ldexp(1, -bits.Len(uint(len(bucket))))
+	sum, _ = compensated(bucket, scale)
+
+	return sum / (divisor * scale)
+}
+
+func compensated(bucket []sample, scale float64) (float64, bool) {
+	var sum, correction float64
+
+	for _, item := range bucket {
+		number := item.number() * scale
+
+		next := sum + number
+		switch {
+		case math.IsInf(next, 0):
+			if !math.IsInf(sum, 0) && !math.IsInf(number, 0) {
+				return next, true
+			}
+
+			correction = 0
+		case math.Abs(sum) >= math.Abs(number):
+			correction += (sum - next) + number
+		default:
+			correction += (number - next) + sum
 		}
-	case qdata.AggMax:
-		if math.IsNaN(value) || number > value {
-			return number
-		}
-	default:
-		return value + number
+
+		sum = next
 	}
 
-	return value
+	rounded := sum + correction
+
+	return rounded, math.IsInf(rounded, 0) && !math.IsInf(sum, 0)
 }

@@ -2,6 +2,7 @@ package shardconnector_test
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	pb "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
 	"github.com/minuk-dev/opentelemetry-querier/pipeline"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
+	"github.com/minuk-dev/opentelemetry-querier/qerror"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -176,4 +178,47 @@ func TestMetadataNeedsEveryShard(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, result.GetLogs().GetSearchMetadata().GetTotal())
 	}
+}
+
+func TestWideMetricReductions(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name                      string
+		op                        qdata.AggOp
+		left, middle, right, want float64
+	}{
+		{"cancellation", qdata.AggSum, 1e16, 1, -1e16, 1},
+		{"large average", qdata.AggAvg, math.MaxFloat64, math.MaxFloat64, 0, math.MaxFloat64 * (2.0 / 3.0)},
+		{"overflow then cancel", qdata.AggAvg, math.MaxFloat64, math.MaxFloat64, -math.MaxFloat64, math.MaxFloat64 / 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			worker := build(t, shardconnector.NewFactory(), config(t), map[string]pipeline.Handler{
+				east: respond(metrics(series("a", "seoul", test.left), series("b", "seoul", test.middle))),
+				west: respond(metrics(series("c", "busan", test.right))),
+			})
+			query := selectQuery(nil)
+			query.Plan = qdata.Plan(qdata.AggregateNode(test.op, nil, nil, 0, query.GetPlan().GetRoot()))
+			result, err := worker.Dispatch(t.Context(), query)
+			require.NoError(t, err)
+
+			got := result.GetMetrics().GetSeries()[0].GetPoints()[0].GetValue().GetDoubleValue()
+			require.InEpsilon(t, test.want, got, 1e-14)
+		})
+	}
+}
+
+func TestInvalidGroupingLabelFails(t *testing.T) {
+	t.Parallel()
+	worker := build(t, shardconnector.NewFactory(), config(t), map[string]pipeline.Handler{
+		east: respond(metrics(series(string([]byte{0xff}), "seoul", 1))),
+		west: respond(metrics(series("api", "busan", 2))),
+	})
+	query := selectQuery(nil)
+	query.Plan = qdata.Plan(qdata.AggregateNode(qdata.AggSum, []string{"job"}, nil, 0, query.GetPlan().GetRoot()))
+	result, err := worker.Dispatch(t.Context(), query)
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
 }
