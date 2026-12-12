@@ -11,7 +11,8 @@ package crosssignalconnector
 import (
 	"context"
 	"fmt"
-	"maps"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/minuk-dev/opentelemetry-querier/connector"
 	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
@@ -170,23 +171,24 @@ func (c *Connector) execSide(ctx context.Context, parent *qdata.Query, subtree *
 // subQuery wraps a join operand as its own single-signal query, carrying the
 // parent's evaluation context (time range, step, tenant headers/metadata) so both
 // sides are evaluated over the same window.
-// shortcut: header values remain shared; deep-copy if processors start mutating their contents.
+// Clone the selected subtree and nested fields before leaf processors rewrite them.
 func subQuery(parent *qdata.Query, subtree *qdata.Node, signal qdata.Signal) *qdata.Query {
 	child := &qdata.Query{
 		Signal:   signal,
+		Signals:  []qdata.Signal{signal},
 		Context:  parent.GetContext(),
 		Range:    parent.GetRange(),
 		Step:     parent.GetStep(),
 		Modifier: parent.GetModifier(),
-		Header:   maps.Clone(parent.GetHeader()),
-		Metadata: maps.Clone(parent.GetMetadata()),
+		Header:   parent.GetHeader(),
+		Metadata: parent.GetMetadata(),
 		Plan:     qdata.Plan(subtree),
 	}
-	if options := parent.GetLogOptions(); signal == qdata.SignalLogs && options != nil {
-		child.LogOptions = &qdata.LogOptions{Limit: options.GetLimit(), Direction: options.GetDirection()}
+	if signal == qdata.SignalLogs {
+		child.LogOptions = parent.GetLogOptions()
 	}
 
-	return child
+	return proto.CloneOf(child)
 }
 
 // mergeFeedback copies the side results' notifications onto the joined result so
