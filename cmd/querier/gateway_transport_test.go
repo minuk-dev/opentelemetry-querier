@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -61,6 +62,8 @@ func TestVerifiedJoinScope(t *testing.T) {
 		if !verified || id.Principal != authUser || id.Tenant != authTenant || qdata.TenantID(query) != authTenant ||
 			len(id.Groups) != 1 || id.Groups[0] != "reader" {
 			t.Error("incorrect leaf identity")
+
+			return
 		}
 
 		id.Groups[0] = "changed"
@@ -86,7 +89,9 @@ func TestVerifiedJoinScope(t *testing.T) {
 	_, err := crosssignalconnector.New(handlers).Dispatch(ctx, parent)
 	checkAuthErr(t, err)
 
-	if calls.Load() != 2 || qdata.TenantID(parent) != authTenant {
+	parentID, _ := qdata.IdentityFromContext(ctx)
+	if calls.Load() != 2 || qdata.TenantID(parent) != authTenant ||
+		!slices.Equal(parentID.Groups, []string{"reader"}) {
 		t.Fatal("operand altered the parent scope")
 	}
 }
