@@ -37,7 +37,28 @@ func ValidateQueryTime(query *Query) error {
 		return err
 	}
 
-	return validateQueryStep(query.GetStep())
+	return errors.Join(validateQueryStep(query.GetStep()), validateModifiers(query))
+}
+
+func validateModifiers(query *Query) error {
+	// No built-in backend translates out-of-range modifiers yet. Reject
+	// them before admission rather than executing an unshifted window.
+	for _, adjustment := range []*durationpb.Duration{query.GetModifier().GetOffset(), query.GetModifier().GetLookback()} {
+		if adjustment == nil {
+			continue
+		}
+
+		err := adjustment.CheckValid()
+		if err != nil {
+			return fmt.Errorf("%w: modifier: %w", errInvalidQueryTime, err)
+		}
+
+		if adjustment.AsDuration() != 0 {
+			return fmt.Errorf("%w: nonzero offset and lookback are unsupported", errInvalidQueryTime)
+		}
+	}
+
+	return nil
 }
 
 func validateTimeBounds(window *TimeRange) error {
