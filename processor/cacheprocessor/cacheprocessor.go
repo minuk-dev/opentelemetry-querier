@@ -283,6 +283,17 @@ func (c *Processor) finishFlight(
 	return result, nil
 }
 
+// reusable checks completed results only after the dispatch goroutine has
+// published its fields by closing done. Active work can always be shared.
+func (f *cacheFlight) reusable() bool {
+	select {
+	case <-f.done:
+		return f.entry != nil && time.Now().Before(f.entry.expires)
+	default:
+		return true
+	}
+}
+
 // acquire checks both maps under the same lock so concurrent misses share the
 // dispatch even if the first response is still running its result processors.
 func (c *Processor) acquire(
@@ -302,7 +313,7 @@ func (c *Processor) acquire(
 		c.remove(element)
 	}
 
-	if flight := c.flights[key]; flight != nil {
+	if flight := c.flights[key]; flight != nil && flight.reusable() {
 		flight.waiters++
 
 		return nil, flight
