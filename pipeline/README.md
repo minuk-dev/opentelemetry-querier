@@ -144,8 +144,9 @@ immediately. Otherwise a full queue returns HTTP 429 or gRPC
 RESOURCE_EXHAUSTED. Queued requests use their caller or query deadline.
 The parent holds one verified-tenant slot through connector execution.
 Each storage call takes its configured backend slot. Cache hits only
-take a tenant slot. Slots release after active work ends. Waiters
-compete for a freed slot.
+take a tenant slot. Slots release after active work ends. A freed slot goes directly
+to the oldest waiter for the same tenant or backend. Canceling a waiter
+removes it from the shared queue without losing a slot.
 
 ## Query telemetry
 

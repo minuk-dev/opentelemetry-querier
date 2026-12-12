@@ -3,6 +3,7 @@ package pipeline //nolint:testpackage // Uses queue state to synchronize the can
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
@@ -52,4 +53,96 @@ func TestConcurrencyQueue(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("queued query did not cancel")
 	}
+}
+
+func TestQueueWakeupIsolation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		limiter, err := NewConcurrency(ConcurrencyConfig{PerTenant: 1, Backends: nil, QueueSize: 1})
+		require.NoError(t, err)
+		release, err := limiter.acquire(t.Context(), "a", 1)
+		require.NoError(t, err)
+
+		done := make(chan error, 1)
+
+		go func() {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+
+			_, waitErr := limiter.acquire(ctx, "a", 1)
+			done <- waitErr
+		}()
+
+		synctest.Wait()
+
+		free, err := limiter.acquire(t.Context(), "b", 1)
+		require.NoError(t, err)
+		free()
+		synctest.Wait()
+
+		select {
+		case <-done:
+			t.Fatal("release of another key admitted a waiting caller")
+		default:
+		}
+
+		time.Sleep(time.Second)
+		require.Equal(t, qerror.CodeDeadlineExceeded, qerror.CodeOf(<-done))
+		require.Zero(t, limiter.waiting)
+		require.Empty(t, limiter.queues)
+		release()
+		require.Empty(t, limiter.queues)
+		again, err := limiter.acquire(t.Context(), "a", 1)
+		require.NoError(t, err)
+		again()
+		require.Empty(t, limiter.active)
+	})
+}
+
+func TestSlotHandoff(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		limiter, err := NewConcurrency(ConcurrencyConfig{PerTenant: 1, Backends: nil, QueueSize: 3})
+		require.NoError(t, err)
+		release, err := limiter.acquire(t.Context(), "a", 1)
+		require.NoError(t, err)
+
+		order := make(chan int, 3)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		for index, request := range []context.Context{t.Context(), ctx, t.Context()} {
+			go func() {
+				free, err := limiter.acquire(request, "a", 1)
+				if err != nil {
+					if index != 1 || qerror.CodeOf(err) != qerror.CodeCanceled {
+						t.Errorf("waiter %d: %v", index, err)
+					}
+
+					return
+				}
+				defer free()
+
+				order <- index
+			}()
+
+			synctest.Wait()
+		}
+
+		cancel()
+		release()
+		synctest.Wait()
+		close(order)
+
+		var got []int
+		for index := range order {
+			got = append(got, index)
+		}
+
+		require.Equal(t, []int{0, 2}, got)
+		require.Zero(t, limiter.waiting)
+		require.Empty(t, limiter.queues)
+		require.Empty(t, limiter.active)
+	})
 }
