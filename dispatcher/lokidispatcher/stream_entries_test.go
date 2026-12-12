@@ -36,3 +36,27 @@ func TestMalformedEntries(t *testing.T) {
 	require.Len(t, result.GetLogs().GetRecords(), 2)
 	require.Empty(t, result.GetLogs().GetRecords()[1].GetBody().GetStringValue())
 }
+
+func TestMalformedStreamContainers(t *testing.T) {
+	t.Parallel()
+
+	const prefix = `{"status":"success","data":{"resultType":"streams","result":`
+
+	for name, payload := range map[string]string{
+		"null": "null", "null stream": "[null]", "null values": `[{"values":null}]`,
+		"missing after valid": `[{"values":[["1","hello"]]},{}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := newServer(t, http.StatusOK, prefix+payload+"}}")
+			result, err := newDispatcher(server.URL).Dispatch(t.Context(), logQLQuery())
+			require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
+			require.Nil(t, result)
+		})
+	}
+
+	server := newServer(t, http.StatusOK, prefix+`[{"values":[]}]}}`)
+	result, err := newDispatcher(server.URL).Dispatch(t.Context(), logQLQuery())
+	require.NoError(t, err)
+	require.NotNil(t, result.GetLogs())
+}

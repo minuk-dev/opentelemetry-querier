@@ -324,12 +324,9 @@ func (d *Dispatcher) streamsResult(raw json.RawMessage) (*qdata.Result, error) {
 		return nil, qerror.New(qerror.CodeUnavailable, "lokidispatcher: decode streams: %v", err)
 	}
 
-	records := 0
-	for _, stream := range streams {
-		records += len(stream.Values)
-		if d.cfg.MaxRecords > 0 && records > d.cfg.MaxRecords {
-			return nil, qerror.New(qerror.CodeResourceExhausted, "result exceeds max_records (%d)", d.cfg.MaxRecords)
-		}
+	err = d.validateStreams(streams)
+	if err != nil {
+		return nil, err
 	}
 
 	logs := &qdata.Logs{}
@@ -351,6 +348,27 @@ func (d *Dispatcher) streamsResult(raw json.RawMessage) (*qdata.Result, error) {
 	}
 
 	return &qdata.Result{Signal: qdata.SignalLogs, Data: &qdatav1.Result_Logs{Logs: logs}}, nil
+}
+
+func (d *Dispatcher) validateStreams(streams []lokiStream) error {
+	if streams == nil {
+		return qerror.New(qerror.CodeUnavailable, "lokidispatcher: expected a stream result array")
+	}
+
+	records := 0
+
+	for _, stream := range streams {
+		if stream.Values == nil {
+			return qerror.New(qerror.CodeUnavailable, "lokidispatcher: expected a stream values array")
+		}
+
+		records += len(stream.Values)
+		if d.cfg.MaxRecords > 0 && records > d.cfg.MaxRecords {
+			return qerror.New(qerror.CodeResourceExhausted, "result exceeds max_records (%d)", d.cfg.MaxRecords)
+		}
+	}
+
+	return nil
 }
 
 // entryToRecord converts a Loki [unixNano, line, {structured_metadata}?] entry
