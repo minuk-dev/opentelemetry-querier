@@ -55,7 +55,7 @@ func (p *Pipeline) audit(ctx context.Context, decision auditDecision, err error)
 	}
 
 	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
-		args = append(args, slog.String("trace_id", span.TraceID().String()))
+		args = append(args, slog.String("trace_id", span.TraceID().String()), slog.String("span_id", span.SpanID().String()))
 	}
 
 	if decision.verified {

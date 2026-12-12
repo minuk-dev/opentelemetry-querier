@@ -56,6 +56,8 @@ func TestAuthorizationAudit(t *testing.T) {
 			require.NoError(t, json.Unmarshal(output.Bytes(), &event))
 			require.Equal(t, scenario.decision, event["decision"])
 			require.NotEmpty(t, event["request_id"])
+			require.NotContains(t, event, "trace_id")
+			require.NotContains(t, event, "span_id")
 
 			if scenario.authenticated {
 				require.Equal(t, "alice", event["principal"])
@@ -73,6 +75,7 @@ type denyAuditPolicy struct{ processor.Base }
 func (denyAuditPolicy) ProcessQuery(context.Context, *qdata.Query) error {
 	return qerror.New(qerror.CodePermissionDenied, "private denial")
 }
+
 func TestAuditVerifiedPolicyDenial(t *testing.T) {
 	t.Parallel()
 
@@ -105,5 +108,6 @@ func TestAuditVerifiedPolicyDenial(t *testing.T) {
 	require.Equal(t, "alice", event["principal"])
 	require.Equal(t, "blue", event["tenant"])
 	require.Equal(t, config.TraceID.String(), event["trace_id"])
+	require.Equal(t, config.SpanID.String(), event["span_id"])
 	require.NotEmpty(t, event["request_id"])
 }
