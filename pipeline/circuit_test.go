@@ -69,3 +69,49 @@ func TestCircuitStateTransitions(t *testing.T) {
 
 	require.Equal(t, 4, calls)
 }
+
+type missingBackend struct {
+	dispatcher.Base
+
+	calls int
+}
+
+func (d *missingBackend) Dispatch(context.Context, *qdata.Query) (*qdata.Result, error) {
+	d.calls++
+
+	return nil, nil //nolint:nilnil // Simulates a dispatcher violating its result contract.
+}
+
+func TestIncompleteBackendCannotRecoverCircuit(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	breaker := NewCircuitBreaker(CircuitConfig{FailureThreshold: 1, OpenFor: time.Second, ProbeLimit: 2}, slog.Default())
+
+	breaker.now = func() time.Time { return now }
+	for _, code := range []qerror.Code{qerror.CodePermissionDenied, qerror.CodeResourceExhausted, qerror.CodeCanceled} {
+		breaker.record(0, qerror.New(code, "ignored"), false)
+	}
+
+	breaker.record(0, qerror.New(qerror.CodeUnavailable, "caller canceled"), true)
+
+	backend := new(missingBackend)
+
+	wrapped := breaker.Wrap(backend)
+	for range 2 {
+		_, err := wrapped.Dispatch(t.Context(), new(qdata.Query))
+		require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
+	}
+
+	require.Equal(t, 1, backend.calls)
+
+	now = now.Add(time.Second)
+	epoch, allowed := breaker.admit()
+	require.True(t, allowed)
+	_, err := wrapped.Dispatch(t.Context(), new(qdata.Query))
+	require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(err))
+	breaker.record(epoch, nil, false)
+	_, allowed = breaker.admit()
+	require.False(t, allowed, "late successful probe must not override the new open generation")
+	require.Equal(t, 2, backend.calls)
+}

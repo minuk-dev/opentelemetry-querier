@@ -86,6 +86,10 @@ func (d circuitDispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*q
 	}
 
 	result, err := d.Dispatcher.Dispatch(ctx, query)
+	if err == nil && result == nil {
+		err = qerror.New(qerror.CodeUnavailable, "missing dispatcher result")
+	}
+
 	d.breaker.record(epoch, err, ctx.Err() != nil)
 
 	if err != nil {
