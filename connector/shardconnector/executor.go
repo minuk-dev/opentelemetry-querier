@@ -68,12 +68,14 @@ func (e *Executor) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Res
 		return nil, err
 	}
 
-	results, err := e.execute(ctx, names, child)
+	merger := newMerger(e.signal, reductions)
+
+	err = e.execute(ctx, names, child, merger)
 	if err != nil {
 		return nil, err
 	}
 
-	return combine(ctx, e.signal, query.GetLogOptions(), results, reductions)
+	return merger.finish(ctx, query.GetLogOptions())
 }
 
 func (e *Executor) route(query *qdata.Query) ([]string, error) {
@@ -160,62 +162,98 @@ func items(result *qdata.Result) int {
 	return count
 }
 
-func (e *Executor) execute(parent context.Context, names []string, child *qdata.Query) ([]*qdata.Result, error) {
+// Assign at most one outstanding job per slot. A slot is reused only
+// after its previous response has been consumed, in target ID order.
+// A failed worker cancels all siblings even when an earlier target is slow.
+func (e *Executor) execute(parent context.Context, names []string, child *qdata.Query, merger *resultMerger) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 
-	results := make([]*qdata.Result, len(names))
+	width := min(e.cfg.Parallelism, len(names))
+	jobs := make(chan int, width)
 
-	jobs := make(chan int, len(names))
-	for index := range names {
+	slots := make([]chan *qdata.Result, width)
+	for index := range slots {
+		slots[index] = make(chan *qdata.Result, 1)
 		jobs <- index
 	}
-
-	close(jobs)
 
 	var (
 		workers sync.WaitGroup
 		budget  resultBudget
 	)
 
-	for range min(e.cfg.Parallelism, len(names)) {
+	for range width {
 		workers.Go(func() {
 			for index := range jobs {
 				if ctx.Err() != nil {
 					return
 				}
 
-				name := names[index]
-
-				result, err := e.targets[name].Handle(ctx, proto.CloneOf(child))
+				result, err := e.fetch(ctx, names[index], child, &budget)
 				if err != nil {
-					cancel(fmt.Errorf("shard %q: %w", name, err))
+					cancel(err)
 
 					return
 				}
 
-				err = budget.add(e, result)
-				if err != nil {
-					cancel(fmt.Errorf("shard %q: %w", name, err))
-
-					return
-				}
-
-				results[index] = result
+				slots[index%width] <- result
 			}
 		})
 	}
 
+	err := consume(ctx, len(names), jobs, slots, merger)
+	if err != nil {
+		cancel(err)
+	}
+
+	close(jobs)
 	workers.Wait()
 
 	if parent.Err() != nil {
-		return nil, fmt.Errorf("shard: %w", qerror.UpstreamTransportError(parent.Err()))
+		return fmt.Errorf("shard: %w", qerror.UpstreamTransportError(parent.Err()))
 	}
 
-	err := context.Cause(ctx)
+	cause := context.Cause(ctx)
+	if cause != nil {
+		return fmt.Errorf("shard execution: %w", cause)
+	}
+
+	return nil
+}
+
+func (e *Executor) fetch(
+	ctx context.Context, name string, child *qdata.Query, budget *resultBudget,
+) (*qdata.Result, error) {
+	result, err := e.targets[name].Handle(ctx, proto.CloneOf(child))
+	if err == nil {
+		err = budget.add(e, result)
+	}
+
 	if err != nil {
-		return nil, fmt.Errorf("shard execution: %w", err)
+		return nil, fmt.Errorf("shard %q: %w", name, err)
 	}
 
-	return results, nil
+	return result, nil
+}
+
+func consume(ctx context.Context, count int, jobs chan<- int, slots []chan *qdata.Result, merger *resultMerger) error {
+	for index := range count {
+		select {
+		case <-ctx.Done():
+			return nil
+		case part := <-slots[index%len(slots)]:
+			err := merger.add(ctx, part)
+			if err != nil {
+				return err
+			}
+		}
+		// At least one job has been taken off the queue for every consumed
+		// result, so this send always has space, including during cancellation.
+		if next := index + len(slots); next < count {
+			jobs <- next
+		}
+	}
+
+	return nil
 }

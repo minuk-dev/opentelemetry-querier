@@ -70,6 +70,9 @@ IDs are rejected. Each target receives a separate copy of the authorized query.
   and `topk` per evaluation timestamp with `by` or `without` grouping. This
   transfers more points than shard-local pre-aggregation, but retains every
   candidate for nested rankings and weights averages by sample count.
+  Results enter the first reduction in sorted target order, with at most
+  `parallelism` outstanding target responses. A slow earlier target can
+  delay launching later work. Plain selections retain their output data.
   Each group and step keeps one accumulator or at most k ranked candidates.
   Ties use target ID order followed by series order. Other distributed
   expressions are rejected before dispatch.
