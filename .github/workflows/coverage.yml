@@ -4,6 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+# PR numbers are scoped to this repository, including contributions from forks.
+# Retargeting a PR emits edited. Its new merge revision supersedes the old one.
+# Pushes and explicit reruns are independent. A rerun of an older SHA must
+# never replace the automatic checks for the current head.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+      github.run_attempt == '1' && github.event.pull_request.number &&
+      format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 # octocov needs pull-requests:write to post/update the coverage comment and
 # actions:read to measure test execution time from the workflow run.
@@ -42,4 +54,20 @@ jobs:
             rm -f "$dir/coverage.tmp"
             echo "::endgroup::"
           done
+      # A delayed rerun can have a stale merge ref even with cancellation.
+      - name: verify coverage still belongs to the current revision
+        if: github.event_name == 'pull_request'
+        id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.head.sha + " " + .base.ref')
+          if [[ "$current" == "$HEAD_SHA $BASE_REF" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: k1LoW/octocov-action@v1
+        if: github.event_name != 'pull_request' || steps.revision.outputs.current == 'true'
