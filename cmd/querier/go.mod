@@ -5,6 +5,7 @@ go 1.25.4
 require (
 	github.com/minuk-dev/opentelemetry-querier/processor/athenzauthzprocessor v0.0.0
 	github.com/minuk-dev/opentelemetry-querier/extension/athenzauthextension v0.0.0
+	github.com/minuk-dev/opentelemetry-querier/extension/basicauthextension v0.0.0
 	github.com/minuk-dev/opentelemetry-querier/extension/bearertokenauthextension v0.0.0
 	github.com/minuk-dev/opentelemetry-querier/extension/gatewayauthextension v0.0.0
 	github.com/minuk-dev/opentelemetry-querier/acceptor v0.0.0
@@ -115,3 +116,4 @@ replace github.com/minuk-dev/opentelemetry-querier/extension/bearertokenauthexte
 replace github.com/minuk-dev/opentelemetry-querier/extension/athenzauthextension => ../../extension/athenzauthextension
 
 replace github.com/minuk-dev/opentelemetry-querier/processor/athenzauthzprocessor => ../../processor/athenzauthzprocessor
+replace github.com/minuk-dev/opentelemetry-querier/extension/basicauthextension => ../../extension/basicauthextension

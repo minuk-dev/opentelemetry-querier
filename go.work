@@ -19,6 +19,7 @@ use (
 	./extension/bearertokenauthextension
 	./extension/athenzauthextension
 	./processor/athenzauthzprocessor
+	./extension/basicauthextension
 	./gen
 	./pipeline
 	./processor
