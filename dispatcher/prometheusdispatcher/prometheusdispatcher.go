@@ -90,6 +90,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.R
 		return nil, qerror.New(qerror.CodeInvalidArgument, "promdispatcher: invalid time context: %v", err)
 	}
 
+	if exclusiveBounds(query.GetRange()) {
+		return nil, qerror.New(qerror.CodeInvalidArgument, "prometheusdispatcher: exclusive bounds are unsupported")
+	}
+
 	promQL, err := queryText(query)
 	if err != nil {
 		return nil, err
@@ -352,4 +356,8 @@ func sampleToPoint(pair []any) *qdata.MetricPoint {
 	stamp := timestamppb.New(time.Unix(0, int64(seconds*nanosPerSecond)))
 
 	return &qdata.MetricPoint{Start: stamp, End: stamp, Value: qdata.Double(parsed), Exemplars: nil}
+}
+
+func exclusiveBounds(window *qdata.TimeRange) bool {
+	return window.GetStartExclusive() || window.GetEndExclusive()
 }
