@@ -11,6 +11,7 @@ use (
 	./component
 	./connector
 	./connector/crosssignalconnector
+	./connector/shardconnector
 	./dispatcher
 	./dispatcher/elasticsearchdispatcher
 	./dispatcher/lokidispatcher

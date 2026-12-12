@@ -41,6 +41,15 @@ type Factory interface {
 	) (Connector, error)
 }
 
+// NamedFactory opts into receiving targets keyed by their full pipeline IDs.
+// Conventional connectors continue to require exactly one target per signal.
+type NamedFactory interface {
+	Factory
+	CreateNamedConnector(
+		ctx context.Context, set component.Settings, cfg component.Config, targets map[string]pipeline.Handler,
+	) (Connector, error)
+}
+
 // CreateConnectorFunc is the function form of Factory.CreateConnector.
 type CreateConnectorFunc func(
 	ctx context.Context,

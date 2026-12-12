@@ -281,42 +281,50 @@ func (svc *Service) buildLeafPipelines(factories Factories, cfg *Config, built m
 	return nil
 }
 
-// connectorTargets resolves, for each connector, the per-signal target pipelines
-// it fans out to: the pipelines that list it as a connector-source, keyed by each
-// pipeline's signal. Targets must be leaf pipelines (built in the first pass).
+// Resolve names before projecting targets onto a factory's routing model.
 func connectorTargets(
-	cfg *Config,
-	built map[string]*pipeline.Pipeline,
-) (map[string]map[qdata.Signal]pipeline.Handler, error) {
-	targets := map[string]map[qdata.Signal]pipeline.Handler{}
+	cfg *Config, built map[string]*pipeline.Pipeline,
+) (map[string]map[string]pipeline.Handler, error) {
+	targets := map[string]map[string]pipeline.Handler{}
 
-	for name, pipelineCfg := range cfg.Service.Pipelines {
-		for _, accStr := range pipelineCfg.Acceptors {
-			if !isConnectorID(cfg, accStr) {
+	for name, pipe := range cfg.Service.Pipelines {
+		for _, source := range pipe.Acceptors {
+			if !isConnectorID(cfg, source) {
 				continue
 			}
 
 			leaf, ok := built[name]
 			if !ok {
-				return nil, fmt.Errorf("%w: %q feeds connector %q", errConnectorTargetNotLeaf, name, accStr)
+				return nil, fmt.Errorf("%w: %q feeds connector %q", errConnectorTargetNotLeaf, name, source)
 			}
 
-			signal, err := pipelineSignal(name)
-			if err != nil {
-				return nil, err
+			if targets[source] == nil {
+				targets[source] = map[string]pipeline.Handler{}
 			}
 
-			if targets[accStr] == nil {
-				targets[accStr] = map[qdata.Signal]pipeline.Handler{}
-			}
-
-			if previous, exists := targets[accStr][signal].(*pipeline.Pipeline); exists {
-				return nil, fmt.Errorf("%w: %q for %s: %q and %q", errDuplicateConnectorTarget,
-					accStr, signal, previous.Name, name)
-			}
-
-			targets[accStr][signal] = leaf
+			targets[source][name] = leaf
 		}
+	}
+
+	return targets, nil
+}
+
+func targetsBySignal(id string, named map[string]pipeline.Handler) (map[qdata.Signal]pipeline.Handler, error) {
+	targets := map[qdata.Signal]pipeline.Handler{}
+	names := map[qdata.Signal]string{}
+
+	for name, target := range named {
+		signal, err := pipelineSignal(name)
+		if err != nil {
+			return nil, err
+		}
+
+		if previous, exists := names[signal]; exists {
+			return nil, fmt.Errorf("%w %q for %s: %q and %q", errDuplicateConnectorTarget, id, signal, previous, name)
+		}
+
+		targets[signal] = target
+		names[signal] = name
 	}
 
 	return targets, nil
@@ -328,7 +336,7 @@ func (svc *Service) buildConnectorPipelines(
 	factories Factories,
 	cfg *Config,
 	built map[string]*pipeline.Pipeline,
-	targets map[string]map[qdata.Signal]pipeline.Handler,
+	targets map[string]map[string]pipeline.Handler,
 ) error {
 	for name, pipelineCfg := range cfg.Service.Pipelines {
 		connID := pipelineCfg.Dispatchers[0]
@@ -393,7 +401,7 @@ func (svc *Service) buildConnector(
 	factories Factories,
 	cfg *Config,
 	idStr string,
-	targets map[qdata.Signal]pipeline.Handler,
+	targets map[string]pipeline.Handler,
 ) (connector.Connector, error) {
 	id, err := parseID(idStr)
 	if err != nil {
@@ -410,7 +418,18 @@ func (svc *Service) buildConnector(
 		return nil, err
 	}
 
-	conn, err := factory.CreateConnector(context.Background(), svc.settings(id), compCfg, targets)
+	var conn connector.Connector
+	if named, ok := factory.(connector.NamedFactory); ok {
+		conn, err = named.CreateNamedConnector(context.Background(), svc.settings(id), compCfg, targets)
+	} else {
+		bySignal, resolveErr := targetsBySignal(idStr, targets)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+
+		conn, err = factory.CreateConnector(context.Background(), svc.settings(id), compCfg, bySignal)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("querier: create connector %q: %w", idStr, err)
 	}

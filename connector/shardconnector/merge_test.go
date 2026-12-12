@@ -1,0 +1,122 @@
+package shardconnector_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/minuk-dev/opentelemetry-querier/connector/shardconnector"
+	pb "github.com/minuk-dev/opentelemetry-querier/gen/qdata/v1"
+	"github.com/minuk-dev/opentelemetry-querier/pipeline"
+	"github.com/minuk-dev/opentelemetry-querier/qdata"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+func TestGlobalReductions(t *testing.T) {
+	t.Parallel()
+	// The same series split unevenly, uniformly or with an empty shard must
+	// give the same per-step result as evaluating all three points together.
+	first := series("api", "seoul", 2, 5)
+	second := series("api", "jeju", 4, 5)
+	third := series("api", "busan", 12, 2)
+
+	for _, test := range []struct {
+		name     string
+		op       qdata.AggOp
+		one, two float64
+	}{
+		{"avg", qdata.AggAvg, 6, 4}, {"sum", qdata.AggSum, 18, 12}, {"min", qdata.AggMin, 2, 2},
+		{"max", qdata.AggMax, 12, 5}, {"count", qdata.AggCount, 3, 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, split := range [][2]*qdata.Result{
+				{metrics(first, second), metrics(third)}, {metrics(first, second, third), metrics()},
+			} {
+				worker := build(t, shardconnector.NewFactory(), config(t), map[string]pipeline.Handler{
+					east: respond(split[0]), west: respond(split[1]),
+				})
+				query := selectQuery(nil)
+				query.Context = qdata.ContextRange
+				query.Range = &qdata.TimeRange{Start: timestamppb.New(time.Unix(0, 0)), End: timestamppb.New(time.Unix(1, 0))}
+				query.Step = durationpb.New(time.Second)
+				query.Plan = qdata.Plan(qdata.AggregateNode(test.op, []string{"job"}, nil, 0, query.GetPlan().GetRoot()))
+				result, err := worker.Dispatch(t.Context(), query)
+				require.NoError(t, err)
+
+				rows := result.GetMetrics().GetSeries()
+				require.Len(t, rows, 1)
+				require.Len(t, rows[0].GetPoints(), 2)
+				require.InDelta(t, test.one, rows[0].GetPoints()[0].GetValue().GetDoubleValue(), 1e-9)
+				require.InDelta(t, test.two, rows[0].GetPoints()[1].GetValue().GetDoubleValue(), 1e-9)
+				require.Len(t, rows[0].GetAttributes().GetValues(), 1)
+			}
+		})
+	}
+}
+
+func TestTopKAfterGlobalSum(t *testing.T) {
+	t.Parallel()
+	worker := build(t, shardconnector.NewFactory(), config(t), map[string]pipeline.Handler{
+		east: respond(metrics(series("first", "seoul", 10), series("shared", "seoul", 6))),
+		west: respond(metrics(series("other", "busan", 9), series("shared", "busan", 6))),
+	})
+	query := selectQuery(nil)
+	inner := qdata.AggregateNode(qdata.AggSum, nil, []string{"cluster"}, 0, query.GetPlan().GetRoot())
+	query.Plan = qdata.Plan(qdata.AggregateNode(qdata.AggTopK, nil, nil, 1, inner))
+	result, err := worker.Dispatch(t.Context(), query)
+	require.NoError(t, err)
+
+	rows := result.GetMetrics().GetSeries()
+	require.Len(t, rows, 1)
+	label, found := qdata.AttrGet(rows[0].GetAttributes(), "job")
+	require.True(t, found)
+	require.Equal(t, "shared", label.GetStringValue())
+	require.InDelta(t, 12, rows[0].GetPoints()[0].GetValue().GetDoubleValue(), 1e-9)
+}
+
+func TestTopKTieBreak(t *testing.T) {
+	t.Parallel()
+	worker := build(t, shardconnector.NewFactory(), config(t), map[string]pipeline.Handler{
+		east: respond(metrics(series("first", "seoul", 10), series("second", "jeju", 9))),
+		west: respond(metrics(series("third", "busan", 9))),
+	})
+	query := selectQuery(nil)
+	query.Plan = qdata.Plan(qdata.AggregateNode(qdata.AggTopK, nil, nil, 2, query.GetPlan().GetRoot()))
+	result, err := worker.Dispatch(t.Context(), query)
+	require.NoError(t, err)
+
+	rows := result.GetMetrics().GetSeries()
+	require.Len(t, rows, 2)
+	label, found := qdata.AttrGet(rows[1].GetAttributes(), "job")
+	require.True(t, found)
+	require.Equal(t, "second", label.GetStringValue())
+}
+
+func TestLogLimitAfterMerge(t *testing.T) {
+	t.Parallel()
+	cfg := config(t)
+	cfg.Strategy.Routes = map[string]string{"seoul": "logs/a", "busan": "logs/b"}
+	logs := func(second int64) *qdata.Result {
+		stamp := timestamppb.New(time.Unix(second, 0))
+		record := &qdata.LogRecord{Start: stamp, End: stamp}
+
+		return &qdata.Result{
+			Signal: qdata.SignalLogs, Data: &pb.Result_Logs{Logs: &qdata.Logs{Records: []*qdata.LogRecord{record}}},
+		}
+	}
+	worker := build(t, shardconnector.NewFactory(), cfg, map[string]pipeline.Handler{
+		"logs/a": respond(logs(2)), "logs/b": respond(logs(1)),
+	})
+
+	for direction, want := range map[string]int64{"forward": 1, "backward": 2} {
+		query := &qdata.Query{Plan: qdata.Plan(qdata.SelectNode(qdata.SignalLogs, nil)),
+			LogOptions: &qdata.LogOptions{Direction: direction, Limit: 1}}
+		result, err := worker.Dispatch(t.Context(), query)
+		require.NoError(t, err)
+		require.Len(t, result.GetLogs().GetRecords(), 1)
+		require.Equal(t, want, result.GetLogs().GetRecords()[0].GetStart().GetSeconds())
+	}
+}
