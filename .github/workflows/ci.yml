@@ -64,44 +64,41 @@ jobs:
           QUERIER_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
         run: go test -race -tags=integration ./querier -run '^TestSharedQuotaAcrossReplicas$'
 
-  # Enumerate every module directory so the lint job below can fan out over them.
-  # golangci-lint-action runs one working-directory at a time, so a matrix is the
-  # idiomatic way to lint a Go workspace with the official action.
   discover-modules:
     name: discover modules
     runs-on: ubuntu-latest
     outputs:
-      dirs: ${{ steps.list.outputs.dirs }}
+      matrix: ${{ steps.list.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
-      - name: list module directories
+      - run: python3 scripts/test_lint_modules.py
+      - name: group module directories
         id: list
         run: |
-          set -euo pipefail
-          dirs=$(find . -name go.mod -not -path './.git/*' -printf '%h\n' \
-            | sort | jq -R . | jq -sc .)
-          echo "dirs=$dirs" >> "$GITHUB_OUTPUT"
+          matrix=$(python3 scripts/lint_modules.py --matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   lint:
-    name: golangci-lint
+    name: golangci-lint (batch ${{ matrix.batch }})
     needs: discover-modules
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        dir: ${{ fromJSON(needs.discover-modules.outputs.dirs) }}
+      matrix: ${{ fromJSON(needs.discover-modules.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: "**/go.sum"
-      # golangci-lint walks up from the module directory and discovers the shared
-      # .golangci.yml at the repository root.
       - uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: ${{ matrix.dir }}
+          install-only: true
+      - name: lint each module in its own directory
+        env:
+          MODULES: ${{ toJSON(matrix.modules) }}
+        run: python3 scripts/lint_modules.py "$MODULES"
 
   generate:
     name: generated code is up to date

@@ -1,0 +1,44 @@
+extensions:
+  gatewayauth/edge:
+    authority: gateway
+    secret_file: gateway.secret
+acceptors:
+  otqp/public:
+    http_endpoint: 127.0.0.1:0
+    grpc_endpoint: 127.0.0.1:0
+    auth:
+      authenticator: gatewayauth/edge
+      tenant_header: X-Team
+  otqp/private:
+    http_endpoint: 127.0.0.1:0
+    grpc_endpoint: 127.0.0.1:0
+    auth:
+      authenticator: gatewayauth/edge
+      tenant_header: X-Team
+processors:
+  simpleauthz/read:
+    default_effect: deny
+    rules:
+      - subjects: [alice]
+        effect: allow
+        enforce_labels:
+          - name: region
+            value: east
+  simpleauthz/block:
+    default_effect: deny
+  queryrewrite: {}
+dispatchers:
+  capture: {}
+service:
+  extensions: [gatewayauth/edge]
+  pipelines:
+    metrics/public:
+      query_timeout: 1s
+      acceptors: [otqp/public]
+      processors: [simpleauthz/read, queryrewrite]
+      dispatchers: [capture]
+    metrics/private:
+      query_timeout: 100ms
+      acceptors: [otqp/private]
+      processors: [simpleauthz/block, queryrewrite]
+      dispatchers: [capture]
