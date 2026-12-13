@@ -2,6 +2,7 @@
 package athenzauthextension
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ type Authenticator struct {
 	keys        pubkey.Provider
 	client      *http.Client
 	refresh     func(context.Context) error
+	logger      *slog.Logger
 	lastRefresh atomic.Int64
 	cancel      context.CancelFunc
 	done        chan struct{}
@@ -95,7 +97,7 @@ func (cfg *Config) validateKeys() error {
 	return nil
 }
 
-func newAuthenticator(cfg Config) (*Authenticator, error) {
+func newAuthenticator(cfg Config, logger *slog.Logger) (*Authenticator, error) {
 	cfg.defaults()
 
 	err := cfg.validate()
@@ -119,7 +121,7 @@ func newAuthenticator(cfg Config) (*Authenticator, error) {
 	}
 
 	return &Authenticator{
-		cfg: cfg, verify: roles.ParseAndValidateRoleToken,
+		logger: logger, cfg: cfg, verify: roles.ParseAndValidateRoleToken,
 		keys: keys.GetProvider(), client: client, refresh: keys.Update,
 		lastRefresh: atomic.Int64{}, cancel: nil, done: nil,
 	}, nil
@@ -184,7 +186,7 @@ func (a *Authenticator) Start(startupCtx context.Context, _ component.Host) erro
 			case <-ticker.C:
 				err := a.refresh(ctx)
 				if err != nil {
-					slog.Warn("Athenz key refresh failed", "domain", a.cfg.Domain)
+					a.logger.Warn("Athenz key refresh failed", "domain", a.cfg.Domain)
 
 					continue
 				}
@@ -256,11 +258,11 @@ func NewFactory() extension.Factory {
 	)
 }
 
-func create(_ context.Context, _ component.Settings, cfg component.Config) (extension.Extension, error) {
+func create(_ context.Context, settings component.Settings, cfg component.Config) (extension.Extension, error) {
 	config, ok := cfg.(*Config)
 	if !ok {
 		return nil, errInvalidConfig
 	}
 
-	return newAuthenticator(*config)
+	return newAuthenticator(*config, cmp.Or(settings.Logger, slog.Default()))
 }

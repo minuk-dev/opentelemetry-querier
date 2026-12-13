@@ -1,6 +1,10 @@
 package athenzauthzprocessor //nolint:testpackage // Injects a signed policy fixture.
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+
 	"context"
 	"sync/atomic"
 	"testing"
@@ -166,4 +170,45 @@ func TestPolicyExpiryAndRecovery(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, stopped, source.updates.Load())
 	})
+}
+
+func TestScopedRefreshWarning(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"east", "west"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					logs     bytes.Buffer
+					settings component.Settings
+				)
+
+				factory := NewFactory()
+				settings.ID = component.NewIDWithName(factory.Type(), name)
+				settings.Logger = slog.New(slog.NewJSONHandler(&logs, nil)).With("component", settings.ID.String())
+				source := new(policyFixture)
+				source.healthy.Store(true)
+
+				cfg := &Config{Authenticator: "athenz/test", Action: "query", ResourcePrefix: "queries",
+					EnforceLabel: "tenant", RefreshInterval: time.Second, MaxPolicyAge: time.Minute}
+				target, err := factory.CreateProcessor(t.Context(), settings, cfg)
+				require.NoError(t, err)
+				require.NoError(t, target.Start(t.Context(), source))
+				source.healthy.Store(false)
+				synctest.Wait()
+				time.Sleep(time.Second)
+				synctest.Wait()
+				require.NoError(t, target.Shutdown(t.Context()))
+
+				var event map[string]any
+				require.NoError(t, json.Unmarshal(logs.Bytes(), &event))
+				require.Equal(t, "Athenz policy refresh failed", event["msg"])
+				require.Equal(t, settings.ID.String(), event["component"])
+				require.Equal(t, "team", event["domain"])
+				require.Equal(t, "WARN", event["level"])
+				require.Len(t, event, 5)
+			})
+		})
+	}
 }
