@@ -11,6 +11,7 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/processor"
 	"github.com/minuk-dev/opentelemetry-querier/processor/cacheprocessor"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
+	"github.com/minuk-dev/opentelemetry-querier/qerror"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -253,4 +254,151 @@ func countingBackend(calls *atomic.Int32) processor.DispatchFunc {
 
 		return result, nil
 	}
+}
+
+func TestShutdownDrainsDispatch(t *testing.T) {
+	t.Parallel()
+
+	for name, leave := range map[string]bool{"two waiters": false, "last waiter departed": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) { verifyDrain(t, leave) })
+		})
+	}
+}
+
+func verifyDrain(t *testing.T, leave bool) {
+	t.Helper()
+
+	cache, query := shutdownFixture(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	release := make(chan struct{})
+
+	var calls, canceled atomic.Int32
+
+	next := func(ctx context.Context, _ *qdata.Query) (*qdata.Result, error) {
+		calls.Add(1)
+		<-ctx.Done()
+		canceled.Add(1)
+		<-release
+
+		if leave {
+			return vector(1), nil
+		}
+
+		return nil, fmt.Errorf("downstream cleanup: %w", ctx.Err())
+	}
+	respond := func(result *qdata.Result) (*qdata.Result, error) { return result, nil }
+	finished := make(chan error, 2)
+
+	for range 2 {
+		go func() {
+			_, dispatchErr := cache.ProcessDispatch(ctx, query, next, respond)
+			finished <- dispatchErr
+		}()
+	}
+
+	synctest.Wait()
+
+	if leave {
+		cancel()
+		synctest.Wait()
+	}
+
+	deadline, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+
+	err := cache.Shutdown(deadline)
+
+	// Observe both waiters and the worker before test cleanup can release them.
+	synctest.Wait()
+
+	canceledBeforeCleanup, returned := canceled.Load(), len(finished)
+
+	cancel()
+	close(release)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualValues(t, 1, canceledBeforeCleanup)
+	require.Equal(t, 2, returned)
+
+	checkWaiterErrors(t, finished, leave)
+	require.NoError(t, cache.Shutdown(t.Context()))
+	_, err = cache.ProcessDispatch(t.Context(), query, next, respond)
+	require.Error(t, err)
+	require.EqualValues(t, 1, calls.Load())
+}
+
+func checkWaiterErrors(t *testing.T, finished <-chan error, leave bool) {
+	t.Helper()
+
+	for range 2 {
+		result := <-finished
+		require.Error(t, result)
+
+		if !leave {
+			require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(result))
+		}
+	}
+}
+
+func TestShutdownBeforeFirstQuery(t *testing.T) {
+	t.Parallel()
+
+	cache, _ := shutdownFixture(t)
+	require.NoError(t, cache.Shutdown(t.Context()))
+	require.NoError(t, cache.Shutdown(t.Context()))
+	_, err := cache.ProcessDispatch(t.Context(), nil, nil, nil)
+	require.Error(t, err)
+}
+
+func shutdownFixture(t *testing.T) (*cacheprocessor.Processor, *qdata.Query) {
+	t.Helper()
+
+	var cfg cacheprocessor.Config
+
+	cfg.TTL = time.Hour
+	cfg.MaxBytes = 4096
+	cache, err := cacheprocessor.New(cfg)
+	require.NoError(t, err)
+
+	query := &qdata.Query{Plan: qdata.Plan(qdata.SelectNode(qdata.SignalMetrics, nil)),
+		Range: &qdata.TimeRange{End: timestamppb.Now()}}
+	qdata.SetTenantID(query, "tenant")
+
+	return cache, query
+}
+
+func TestShutdownDuringResponse(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cache, query := shutdownFixture(t)
+		responding := make(chan struct{})
+		release := make(chan struct{})
+		finished := make(chan error, 1)
+
+		go func() {
+			_, err := cache.ProcessDispatch(t.Context(), query, func(context.Context, *qdata.Query) (*qdata.Result, error) {
+				return vector(1), nil
+			}, func(result *qdata.Result) (*qdata.Result, error) {
+				close(responding)
+				<-release
+
+				return result, nil
+			})
+			finished <- err
+		}()
+
+		<-responding
+
+		err := cache.Shutdown(t.Context())
+
+		close(release)
+		require.NoError(t, err)
+		require.NoError(t, <-finished)
+		_, err = cache.ProcessDispatch(t.Context(), query, nil, nil)
+		require.Error(t, err)
+	})
 }

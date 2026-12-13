@@ -22,6 +22,8 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
+var errStopped = qerror.New(qerror.CodeUnavailable, "cache processor stopped")
+
 var errCacheBounds = errors.New("cache requires positive ttl and max_bytes and nonnegative max_entry_bytes")
 
 // Config bounds the cache and optionally selects additional key dimensions.
@@ -53,6 +55,7 @@ func New(cfg Config) (*Processor, error) {
 	return &Processor{
 		Base: processor.Base{}, cfg: cfg, keyTemplate: keyTemplate, mu: sync.Mutex{},
 		entries: make(map[cacheKey]*list.Element), lru: list.List{},
+		active: 0, stopping: make(chan struct{}), drained: make(chan struct{}),
 		bytes: 0, flights: make(map[cacheKey]*cacheFlight),
 	}, nil
 }
@@ -85,11 +88,14 @@ type Processor struct {
 	cfg         Config
 	keyTemplate *template.Template
 
-	mu      sync.Mutex
-	entries map[cacheKey]*list.Element
-	lru     list.List
-	bytes   int
-	flights map[cacheKey]*cacheFlight
+	mu       sync.Mutex
+	entries  map[cacheKey]*list.Element
+	lru      list.List
+	bytes    int
+	flights  map[cacheKey]*cacheFlight
+	active   int // Includes canceled dispatches whose last waiter has left.
+	stopping chan struct{}
+	drained  chan struct{}
 }
 
 func cacheEligible(query *qdata.Query) bool {
@@ -110,6 +116,10 @@ func (c *Processor) RequiresTerminalDispatchPosition() bool { return c.cfg.Requi
 func (c *Processor) ProcessDispatch(
 	ctx context.Context, query *qdata.Query, next processor.DispatchFunc, respond processor.RespondFunc,
 ) (*qdata.Result, error) {
+	if c.stopped() {
+		return nil, errStopped
+	}
+
 	if !cacheEligible(query) {
 		return runDirect(ctx, query, next, respond)
 	}
@@ -143,11 +153,52 @@ func (c *Processor) ProcessDispatch(
 		return serveEntry(ctx, query, entry, next, respond)
 	}
 
+	if flight == nil {
+		return nil, errStopped
+	}
+
 	processor.ObserveCache(ctx, false)
 
 	defer c.release(key, flight)
 
 	return c.finishFlight(ctx, key, flight, respond)
+}
+
+// Shutdown stops admission and waits for detached dispatches. A caller can
+// retry with a fresh context if a downstream handler is slow to return.
+func (c *Processor) Shutdown(ctx context.Context) error {
+	c.mu.Lock()
+	if !c.stopped() {
+		close(c.stopping)
+		// Removed flights are already canceled. Detach the remaining slots so
+		// response processors finishing later cannot publish into the cache.
+		for _, flight := range c.flights {
+			flight.cancel()
+		}
+
+		clear(c.flights)
+		clear(c.entries)
+		c.lru.Init()
+
+		c.bytes = 0
+		if c.active == 0 {
+			close(c.drained)
+		}
+	}
+
+	idle := c.active == 0
+	c.mu.Unlock()
+
+	if idle {
+		return nil
+	}
+
+	select {
+	case <-c.drained:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("drain cache dispatches: %w", ctx.Err())
+	}
 }
 
 func matchesVerifiedTenant(query *qdata.Query, identity qdata.Identity, verified bool) bool {
@@ -270,12 +321,18 @@ func (c *Processor) finishFlight(
 ) (*qdata.Result, error) {
 	select {
 	case <-flight.done:
+	case <-c.stopping:
+		return nil, errStopped
 	case <-ctx.Done():
 	}
 
 	err := ctx.Err()
 	if err != nil {
 		return nil, fmt.Errorf("wait for cache result: %w", qerror.UpstreamTransportError(err))
+	}
+
+	if c.stopped() {
+		return nil, errStopped
 	}
 
 	if flight.err != nil {
@@ -325,6 +382,12 @@ func (c *Processor) acquire(
 ) (*cacheEntry, *cacheFlight) {
 	c.mu.Lock()
 
+	if c.stopped() {
+		c.mu.Unlock()
+
+		return nil, nil
+	}
+
 	if element := c.entries[key]; element != nil {
 		entry, _ := element.Value.(*cacheEntry)
 		if time.Now().Before(entry.expires) {
@@ -348,6 +411,7 @@ func (c *Processor) acquire(
 	// completes or its last waiter leaves.
 	dispatchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	flight := &cacheFlight{done: make(chan struct{}), cancel: cancel, waiters: 1, result: nil, err: nil, entry: nil}
+	c.active++
 	c.flights[key] = flight
 	c.mu.Unlock()
 
@@ -358,6 +422,7 @@ func (c *Processor) acquire(
 	}
 
 	go func() {
+		defer c.dispatchDone()
 		defer cancel()
 
 		c.dispatch(dispatchCtx, key, flight, next, query)
@@ -462,4 +527,23 @@ func (c *Processor) remove(element *list.Element) {
 
 	delete(c.entries, entry.key)
 	c.lru.Remove(element)
+}
+
+func (c *Processor) stopped() bool {
+	select {
+	case <-c.stopping:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Processor) dispatchDone() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.active--
+	if c.active == 0 && c.stopped() {
+		close(c.drained)
+	}
 }
