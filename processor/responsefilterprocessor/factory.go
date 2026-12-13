@@ -11,6 +11,9 @@ import (
 // errInvalidConfig is returned when the factory receives an unexpected config type.
 var errInvalidConfig = errors.New("responsefilter: invalid config type")
 
+// typeStr is the component type name.
+const typeStr = "responsefilter"
+
 // NewFactory returns the factory for the response-filter processor.
 func NewFactory() processor.Factory {
 	return processor.NewFactory(

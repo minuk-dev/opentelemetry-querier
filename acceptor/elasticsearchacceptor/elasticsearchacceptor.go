@@ -24,10 +24,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// DefaultEndpoint is the default HTTP listen address (the canonical
-// Elasticsearch port).
-const DefaultEndpoint = "0.0.0.0:9200"
-
 // matchAll is the Lucene query that selects every document, used when the
 // request carries no query text.
 const matchAll = "*"
@@ -47,12 +43,6 @@ var (
 		"elasticsearchacceptor: unsupported query; only query_string and match_all are supported")
 )
 
-// Config configures the Elasticsearch acceptor.
-type Config struct {
-	// Endpoint is the HTTP listen address.
-	Endpoint string `mapstructure:"endpoint"`
-}
-
 // Acceptor serves the Elasticsearch _search API.
 type Acceptor struct {
 	cfg     Config
@@ -62,9 +52,7 @@ type Acceptor struct {
 
 // New builds an Elasticsearch acceptor bound to the given pipeline Handler.
 func New(cfg Config, handler pipeline.Handler) *Acceptor {
-	if cfg.Endpoint == "" {
-		cfg.Endpoint = DefaultEndpoint
-	}
+	cfg.applyDefaults()
 
 	return &Acceptor{cfg: cfg, handler: handler, server: nil}
 }

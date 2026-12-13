@@ -13,13 +13,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// ConcurrencyConfig sets process-local in-flight caps and queue capacity.
-type ConcurrencyConfig struct {
-	PerTenant int            `mapstructure:"per_tenant"`
-	Backends  map[string]int `mapstructure:"backends"`
-	QueueSize int            `mapstructure:"queue_size"`
-}
-
 // Concurrency admits work to shared tenant and backend slots in this process.
 type Concurrency struct {
 	cfg     ConcurrencyConfig
@@ -31,21 +24,11 @@ type Concurrency struct {
 
 type tenantSlotKey struct{}
 
-var (
-	errConcurrencyBounds       = errors.New("concurrency caps must be non-negative")
-	errConcurrencyBackendLimit = errors.New("configured backend caps must be positive")
-)
-
 // NewConcurrency constructs a limiter for the service.
 func NewConcurrency(cfg ConcurrencyConfig) (*Concurrency, error) {
-	if cfg.PerTenant < 0 || cfg.QueueSize < 0 {
-		return nil, errConcurrencyBounds
-	}
-
-	for _, limit := range cfg.Backends {
-		if limit <= 0 {
-			return nil, errConcurrencyBackendLimit
-		}
+	err := cfg.validate()
+	if err != nil {
+		return nil, err
 	}
 
 	return &Concurrency{

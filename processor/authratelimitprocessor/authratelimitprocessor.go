@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"math"
 	"sync"
 	"time"
 
@@ -13,24 +12,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
-
-// Config configures rate limiting.
-type Config struct {
-	// RequestsPerSecond is the sustained per-key query rate; zero disables rate
-	// limiting.
-	RequestsPerSecond float64 `mapstructure:"requests_per_second"`
-	// Burst is the bucket capacity; defaults to ceil(RequestsPerSecond) or 1.
-	Burst int `mapstructure:"burst"`
-	// PerTenant keys the limiter by tenant id instead of applying one global
-	// bucket.
-	PerTenant bool `mapstructure:"per_tenant"`
-	// MaxKeys caps how many distinct rate-limit keys hold their own bucket. Once
-	// the cap is reached, serving an unseen key costs a token from a shared
-	// admission bucket and evicts the least recently used key, so a caller
-	// cycling tenant ids can neither grow the map without bound nor buy itself
-	// more than the configured rate. Defaults to defaultMaxKeys.
-	MaxKeys int `mapstructure:"max_keys"`
-}
 
 // Processor rate-limits queries.
 type Processor struct {
@@ -53,16 +34,7 @@ func New(cfg Config) *Processor {
 	var lim *limiter
 
 	if cfg.RequestsPerSecond > 0 {
-		burst := cfg.Burst
-		if burst <= 0 {
-			burst = max(int(math.Ceil(cfg.RequestsPerSecond)), 1)
-		}
-
-		maxKeys := cfg.MaxKeys
-		if maxKeys <= 0 {
-			maxKeys = defaultMaxKeys
-		}
-
+		burst, maxKeys := cfg.limits()
 		lim = newLimiter(cfg.RequestsPerSecond, float64(burst), maxKeys)
 	}
 
@@ -90,19 +62,12 @@ func (p *Processor) ProcessQuery(_ context.Context, query *qdata.Query) error {
 
 // ---- token-bucket limiter ----
 
-const (
-	// defaultMaxKeys bounds the bucket map when max_keys is unset. The keys are
-	// request-derived (tenant ids), so without a cap the map is an unbounded
-	// allocation driven by whoever is calling.
-	defaultMaxKeys = 10_000
-
-	// maxKeyBytes caps the length of one key. Nothing upstream bounds a tenant
-	// id — it is a header value, so Go's 1 MiB header limit is the only ceiling
-	// — and maxKeys alone caps the entry count, not the bytes each entry
-	// retains. A longer key is replaced by its digest, which keeps distinct ids
-	// distinct without keeping the id itself alive.
-	maxKeyBytes = 256
-)
+// maxKeyBytes caps the length of one key. Nothing upstream bounds a tenant
+// id — it is a header value, so Go's 1 MiB header limit is the only ceiling
+// — and maxKeys alone caps the entry count, not the bytes each entry
+// retains. A longer key is replaced by its digest, which keeps distinct ids
+// distinct without keeping the id itself alive.
+const maxKeyBytes = 256
 
 // limiter is a token-bucket rate limiter over a bounded key space. It holds at
 // most maxKeys buckets, ordered by recency, and gates the creation of any

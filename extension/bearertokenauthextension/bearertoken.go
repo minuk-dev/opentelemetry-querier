@@ -5,46 +5,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"errors"
 	"net/http"
 	"strings"
 
-	"github.com/minuk-dev/opentelemetry-querier/component"
-	"github.com/minuk-dev/opentelemetry-querier/component/extension"
 	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-var errConfig = errors.New("bearertokenauth: authority, principal, tenants and nonempty tokens are required")
-
-// Config binds all configured bearer tokens to one service identity.
-type Config struct {
-	Authority string   `mapstructure:"authority"`
-	Principal string   `mapstructure:"principal"`
-	Tenants   []string `mapstructure:"tenants"`
-	Tokens    []string `mapstructure:"tokens"`
-}
-
-// NewFactory registers the static bearer authenticator.
-func NewFactory() extension.Factory {
-	return extension.NewFactory(
-		component.MustNewType("bearertokenauth"), func() component.Config { return new(Config) }, create,
-	)
-}
-
-func create(_ context.Context, _ component.Settings, cfg component.Config) (extension.Extension, error) {
-	config, ok := cfg.(*Config)
-	if !ok || config.Authority == "" || config.Principal == "" || len(config.Tenants) == 0 || len(config.Tokens) == 0 {
-		return nil, errConfig
-	}
-
+func bearerAuthenticator(config *Config) auth.AuthenticatorFunc {
 	hashes := make([][sha256.Size]byte, 0, len(config.Tokens))
 	for _, token := range config.Tokens {
-		if token == "" || strings.ContainsAny(token, " \t\r\n") {
-			return nil, errConfig
-		}
-
 		hashes = append(hashes, sha256.Sum256([]byte(token)))
 	}
 
@@ -58,7 +29,7 @@ func create(_ context.Context, _ component.Settings, cfg component.Config) (exte
 		}
 
 		return auth.Principal{}, qerror.New(qerror.CodeUnauthenticated, "missing or invalid Bearer credentials")
-	}), nil
+	})
 }
 
 func validToken(values []string, hashes [][sha256.Size]byte) bool {

@@ -15,22 +15,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// Config configures response reshaping.
-type Config struct {
-	// DropLabels are attribute keys removed from every returned series/record.
-	DropLabels []string `mapstructure:"drop_labels"`
-	// MaskLabels are attribute keys whose values are replaced with MaskWith.
-	MaskLabels []string `mapstructure:"mask_labels"`
-	// MaskWith is the replacement value for masked attributes.
-	MaskWith string `mapstructure:"mask_with"`
-	// WarnCounterWithoutRate emits a feedback notification when a raw cumulative
-	// counter is returned (spec: warn that data reflects raw counts).
-	WarnCounterWithoutRate bool `mapstructure:"warn_counter_without_rate"`
-}
-
-// typeStr is the component type name.
-const typeStr = "responsefilter"
-
 // Processor reshapes results.
 type Processor struct {
 	processor.Base
@@ -40,9 +24,7 @@ type Processor struct {
 
 // New builds the response-filter processor.
 func New(cfg Config) *Processor {
-	if cfg.MaskWith == "" {
-		cfg.MaskWith = "***"
-	}
+	cfg.applyDefaults()
 
 	return &Processor{Base: processor.Base{}, cfg: cfg}
 }

@@ -3,8 +3,10 @@ package querier
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/go-viper/mapstructure/v2"
@@ -73,6 +75,53 @@ type PipelineConfig struct {
 	Acceptors          []string            `mapstructure:"acceptors"`
 	Processors         []string            `mapstructure:"processors"`
 	Dispatchers        []string            `mapstructure:"dispatchers"`
+}
+
+// SharedQuotaConfig enforces a verified tenant quota and a deployment quota together.
+type SharedQuotaConfig struct {
+	RedisURLFile string        `mapstructure:"redis_url_file"`
+	Namespace    string        `mapstructure:"namespace"`
+	Timeout      time.Duration `mapstructure:"timeout"`
+	Tenant       QuotaBucket   `mapstructure:"tenant"`
+	Deployment   QuotaBucket   `mapstructure:"deployment"`
+}
+
+// QuotaBucket configures a token bucket in queries per second.
+type QuotaBucket struct {
+	Rate  float64 `mapstructure:"rate"`
+	Burst int     `mapstructure:"burst"`
+}
+
+var quotaNamespace = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+const sharedQuotaTimeout = 250 * time.Millisecond
+
+var (
+	errSharedQuotaConfig = errors.New("shared quota requires a valid namespace and timeout up to 5s")
+	errSharedQuotaBucket = errors.New("shared quota rate must be in 0.001–1000000 with a burst in 1–1000000")
+)
+
+func (cfg *SharedQuotaConfig) prepare() error {
+	if cfg.Timeout == 0 {
+		cfg.Timeout = sharedQuotaTimeout
+	}
+
+	if cfg.Timeout < 0 || cfg.Timeout > 5*time.Second || !quotaNamespace.MatchString(cfg.Namespace) {
+		return errSharedQuotaConfig
+	}
+
+	for _, bucket := range []QuotaBucket{cfg.Tenant, cfg.Deployment} {
+		if !bucket.valid() {
+			return errSharedQuotaBucket
+		}
+	}
+
+	return nil
+}
+
+func (bucket QuotaBucket) valid() bool {
+	return !math.IsNaN(bucket.Rate) && bucket.Rate >= 0.001 && bucket.Rate <= 1_000_000 &&
+		bucket.Burst >= 1 && bucket.Burst <= 1_000_000
 }
 
 // LoadConfig reads a YAML config file and structurally decodes it.

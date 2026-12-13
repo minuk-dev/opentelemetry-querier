@@ -20,35 +20,12 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// DefaultTenantHeader is forwarded to the upstream to scope multi-tenant reads.
-const DefaultTenantHeader = "X-Scope-OrgID"
-
-// defaultTimeout bounds each upstream request when the config leaves it unset.
-const defaultTimeout = 30 * time.Second
-
-// maxResponseBytes bounds the decoded body before JSON parsing.
-const maxResponseBytes = dispatcher.MaxResponseBytes
-
 const (
-
 	// floatBitSize is the bit size used for float parsing/formatting.
 	floatBitSize = 64
 	// fullPrecision asks strconv to use the minimal digits round-tripping the value.
 	fullPrecision = -1
 )
-
-// Config configures the upstream Prometheus.
-type Config struct {
-	MaxResponseBytes int64 `mapstructure:"max_response_bytes"`
-	MaxSeries        int   `mapstructure:"max_series"`
-	MaxSamples       int   `mapstructure:"max_samples"`
-	// Endpoint is the upstream base URL, e.g. http://localhost:9090.
-	Endpoint string `mapstructure:"endpoint"`
-	// TenantHeader is the header used to forward the resolved tenant id.
-	TenantHeader string `mapstructure:"tenant_header"`
-	// Timeout bounds each upstream request; defaults to 30s.
-	Timeout time.Duration `mapstructure:"timeout"`
-}
 
 // Dispatcher talks to an upstream Prometheus.
 type Dispatcher struct {
@@ -60,17 +37,7 @@ type Dispatcher struct {
 
 // New builds the dispatcher.
 func New(cfg Config) *Dispatcher {
-	if cfg.MaxResponseBytes < 0 || cfg.MaxResponseBytes > maxResponseBytes {
-		cfg.MaxResponseBytes = 0
-	}
-
-	if cfg.TenantHeader == "" {
-		cfg.TenantHeader = DefaultTenantHeader
-	}
-
-	if cfg.Timeout == 0 {
-		cfg.Timeout = defaultTimeout
-	}
+	cfg.applyDefaults()
 
 	return &Dispatcher{
 		Base:   dispatcher.Base{},

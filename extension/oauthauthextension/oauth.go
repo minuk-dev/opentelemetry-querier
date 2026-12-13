@@ -4,51 +4,19 @@ package oauthauthextension
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/minuk-dev/opentelemetry-querier/component"
+
 	"github.com/minuk-dev/opentelemetry-querier/component/extension"
 	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/extension/jwtauthextension"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
-)
-
-// Config supports RFC 9068 JWTs or opaque tokens via introspection.
-type Config struct {
-	JWT           *jwtauthextension.Config `mapstructure:"jwt"`
-	Introspection *IntrospectionConfig     `mapstructure:"introspection"`
-}
-
-// IntrospectionConfig describes the trusted OAuth token endpoint and resource.
-type IntrospectionConfig struct {
-	Endpoint         string        `mapstructure:"endpoint"`
-	Issuer           string        `mapstructure:"issuer"`
-	Audience         string        `mapstructure:"audience"`
-	TenantClaim      string        `mapstructure:"tenant_claim"`
-	ClientID         string        `mapstructure:"client_id"`
-	ClientSecretFile string        `mapstructure:"client_secret_file"`
-	Timeout          time.Duration `mapstructure:"timeout"`
-}
-
-const (
-	introspectionDefaultTimeout = 3 * time.Second
-	introspectionMaxTimeout     = 30 * time.Second
-)
-
-var (
-	errOAuthTokenMode            = errors.New("configure one OAuth token mode")
-	errIntrospectionEndpoint     = errors.New("introspection requires an HTTPS endpoint without credentials")
-	errIntrospectionConfig       = errors.New("introspection requires issuer, audience, tenant claim and credentials")
-	errIntrospectionTimeout      = errors.New("introspection timeout must be at most 30s")
-	errIntrospectionClientSecret = errors.New("introspection client secret is empty")
 )
 
 func oauthAuthenticator(cfg Config) (extension.Extension, error) {
@@ -105,32 +73,10 @@ func oauthPrincipal(cfg jwtauthextension.Config, claims jwt.MapClaims) (auth.Pri
 	return principal, nil
 }
 
-func (cfg IntrospectionConfig) validate() error {
-	endpoint, err := url.Parse(cfg.Endpoint)
-	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil {
-		return errIntrospectionEndpoint
-	}
-
-	if cfg.Issuer == "" || cfg.Audience == "" || cfg.TenantClaim == "" ||
-		cfg.ClientID == "" || cfg.ClientSecretFile == "" {
-		return errIntrospectionConfig
-	}
-
-	return nil
-}
-
 func introspectionAuthenticator(cfg IntrospectionConfig) (auth.AuthenticatorFunc, error) {
-	err := cfg.validate()
+	err := cfg.prepare()
 	if err != nil {
 		return nil, err
-	}
-
-	if cfg.Timeout == 0 {
-		cfg.Timeout = introspectionDefaultTimeout
-	}
-
-	if cfg.Timeout < 0 || cfg.Timeout > introspectionMaxTimeout {
-		return nil, errIntrospectionTimeout
 	}
 
 	data, err := os.ReadFile(cfg.ClientSecretFile)
@@ -222,22 +168,4 @@ func fetchIntrospection(
 	}
 
 	return claims, nil
-}
-
-var errInvalidConfig = errors.New("oauthauth: invalid config type")
-
-// NewFactory registers the oauthauth extension.
-func NewFactory() extension.Factory {
-	return extension.NewFactory(
-		component.MustNewType("oauthauth"), func() component.Config { return new(Config) }, create,
-	)
-}
-
-func create(_ context.Context, _ component.Settings, cfg component.Config) (extension.Extension, error) {
-	config, ok := cfg.(*Config)
-	if !ok {
-		return nil, errInvalidConfig
-	}
-
-	return oauthAuthenticator(*config)
 }

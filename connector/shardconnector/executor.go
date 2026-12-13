@@ -26,6 +26,15 @@ type Executor struct {
 	policy   Policy
 }
 
+// ValidateInput rejects cross-signal sharding at assembly time.
+func (e *Executor) ValidateInput(signal qdata.Signal) error {
+	if signal != e.signal {
+		return fmt.Errorf("%w: input %s does not match targets %s", errConfig, signal, e.signal)
+	}
+
+	return nil
+}
+
 // Dispatch preserves all request state, including policy-enforced predicates.
 // Strip global reductions only on distributed requests, never on a direct route.
 func (e *Executor) Dispatch(ctx context.Context, query *qdata.Query) (*qdata.Result, error) {

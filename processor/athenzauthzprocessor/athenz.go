@@ -2,12 +2,10 @@
 package athenzauthzprocessor
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -20,27 +18,7 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// Config selects the authenticated domain and controls query authorization.
-type Config struct {
-	Authenticator   string        `mapstructure:"authenticator"`
-	Action          string        `mapstructure:"action"`
-	ResourcePrefix  string        `mapstructure:"resource_prefix"`
-	EnforceLabel    string        `mapstructure:"enforce_label"`
-	RefreshInterval time.Duration `mapstructure:"refresh_interval"`
-	MaxPolicyAge    time.Duration `mapstructure:"max_policy_age"`
-}
-
-const (
-	defaultRefresh      = 15 * time.Minute
-	defaultMaxPolicyAge = 45 * time.Minute
-	maxPolicyAge        = 24 * time.Hour
-)
-
-var (
-	identifier   = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,127}$`)
-	errConfig    = errors.New("athenzauthz: invalid authenticator, action, resource prefix or refresh window")
-	errExtension = errors.New("athenzauthz: expected an enabled athenzauth extension")
-)
+var errExtension = errors.New("athenzauthz: expected an enabled athenzauth extension")
 
 // The host owns the authenticator. Each pipeline owns its policy cache
 // and stops its own refresh loop before the extension shuts down.
@@ -64,33 +42,6 @@ type policyProcessor struct {
 	lastRefresh atomic.Int64
 	cancel      context.CancelFunc
 	done        chan struct{}
-}
-
-// NewFactory registers the Athenz authorization processor.
-func NewFactory() processor.Factory {
-	return processor.NewFactory(component.MustNewType("athenzauthz"), defaultConfig, create)
-}
-
-func defaultConfig() component.Config {
-	return &Config{
-		Authenticator: "", Action: "query", ResourcePrefix: "query", EnforceLabel: "",
-		RefreshInterval: defaultRefresh, MaxPolicyAge: defaultMaxPolicyAge,
-	}
-}
-
-func create(_ context.Context, settings component.Settings, cfg component.Config) (processor.Processor, error) {
-	config, ok := cfg.(*Config)
-	if !ok || config.Authenticator == "" || !identifier.MatchString(config.Action) ||
-		!identifier.MatchString(config.ResourcePrefix) || config.RefreshInterval < time.Second ||
-		config.MaxPolicyAge < config.RefreshInterval || config.MaxPolicyAge > maxPolicyAge {
-		return nil, errConfig
-	}
-
-	return &policyProcessor{
-		logger: cmp.Or(settings.Logger, slog.Default()),
-		Base:   processor.Base{}, config: *config, domain: "", allows: nil, check: nil,
-		lastRefresh: atomic.Int64{}, cancel: nil, done: nil,
-	}, nil
 }
 
 func (p *policyProcessor) Start(ctx context.Context, host component.Host) error {

@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -24,21 +23,11 @@ import (
 
 var errStopped = qerror.New(qerror.CodeUnavailable, "cache processor stopped")
 
-var errCacheBounds = errors.New("cache requires positive ttl and max_bytes and nonnegative max_entry_bytes")
-
-// Config bounds the cache and optionally selects additional key dimensions.
-type Config struct {
-	RequireVerifiedIdentity bool          `mapstructure:"require_verified_identity"`
-	TTL                     time.Duration `mapstructure:"ttl"`
-	MaxEntryBytes           int           `mapstructure:"max_entry_bytes"`
-	MaxBytes                int           `mapstructure:"max_bytes"`
-	Key                     string        `mapstructure:"key"`
-}
-
 // New builds a local cache processor.
 func New(cfg Config) (*Processor, error) {
-	if cfg.TTL <= 0 || cfg.MaxBytes <= 0 || cfg.MaxEntryBytes < 0 {
-		return nil, errCacheBounds
+	err := cfg.validate()
+	if err != nil {
+		return nil, err
 	}
 
 	var keyTemplate *template.Template

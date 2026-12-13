@@ -13,23 +13,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// DefaultHeader is the conventional multi-tenancy header in the Prometheus
-// ecosystem.
-const DefaultHeader = "X-Scope-OrgID"
-
-// Config configures tenant resolution.
-type Config struct {
-	// Header is the request header carrying the tenant id.
-	Header string `mapstructure:"header"`
-	// Default is used when the header is absent; empty means no default.
-	Default string `mapstructure:"default"`
-	// Required rejects queries with no resolvable tenant.
-	Required bool `mapstructure:"required"`
-	// EnforceLabel, when set, registers an enforced equality matcher on this
-	// label with the resolved tenant id, isolating the tenant's series.
-	EnforceLabel string `mapstructure:"enforce_label"`
-}
-
 // Processor resolves and enforces the tenant.
 type Processor struct {
 	processor.Base
@@ -39,9 +22,7 @@ type Processor struct {
 
 // New builds the tenant processor.
 func New(cfg Config) *Processor {
-	if cfg.Header == "" {
-		cfg.Header = DefaultHeader
-	}
+	cfg.applyDefaults()
 
 	return &Processor{Base: processor.Base{}, cfg: cfg}
 }

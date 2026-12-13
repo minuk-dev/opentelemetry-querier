@@ -13,30 +13,16 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/minuk-dev/opentelemetry-querier/component"
-	"github.com/minuk-dev/opentelemetry-querier/component/extension"
+
 	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
-
-// Config describes one issuer and resource, with an RSA key or JWKS.
-type Config struct {
-	Issuer        string   `mapstructure:"issuer"`
-	Audience      string   `mapstructure:"audience"`
-	Algorithms    []string `mapstructure:"algorithms"`
-	PublicKeyFile string   `mapstructure:"public_key_file"`
-	JWKSURL       string   `mapstructure:"jwks_url"`
-	TenantClaim   string   `mapstructure:"tenant_claim"`
-	GroupClaim    string   `mapstructure:"group_claim"`
-	RoleClaim     string   `mapstructure:"role_claim"`
-}
 
 const (
 	jwksRequestTimeout   = 3 * time.Second
@@ -48,8 +34,6 @@ const (
 )
 
 var (
-	errJWTConfig         = errors.New("JWT requires an issuer, audience, algorithm, tenant claim and key source")
-	errJWTAlgorithm      = errors.New("unsupported JWT algorithm")
 	errJWTKeySize        = errors.New("JWT key must be RSA with at least 2048 bits")
 	errJWKSURL           = errors.New("JWKS requires an HTTPS URL without credentials")
 	errJWTKeyIdentifier  = errors.New("missing JWT key identifier")
@@ -130,21 +114,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	return s.cache.shutdown(ctx)
-}
-
-func validateJWTConfig(cfg Config) error {
-	if cfg.Issuer == "" || cfg.Audience == "" || len(cfg.Algorithms) == 0 || cfg.TenantClaim == "" ||
-		(cfg.PublicKeyFile == "") == (cfg.JWKSURL == "") {
-		return errJWTConfig
-	}
-
-	for _, algorithm := range cfg.Algorithms {
-		if !slices.Contains([]string{"RS256", "RS384", "RS512"}, algorithm) {
-			return errJWTAlgorithm
-		}
-	}
-
-	return nil
 }
 
 type jwtKeySource struct {
@@ -478,22 +447,4 @@ func (entry jwkEntry) rsaKey() (*rsa.PublicKey, error) {
 	}
 
 	return &rsa.PublicKey{N: number, E: int(power.Int64())}, nil
-}
-
-var errInvalidConfig = errors.New("jwtauth: invalid config type")
-
-// NewFactory registers the jwtauth extension.
-func NewFactory() extension.Factory {
-	return extension.NewFactory(
-		component.MustNewType("jwtauth"), func() component.Config { return new(Config) }, create,
-	)
-}
-
-func create(_ context.Context, _ component.Settings, cfg component.Config) (extension.Extension, error) {
-	config, ok := cfg.(*Config)
-	if !ok {
-		return nil, errInvalidConfig
-	}
-
-	return jwtAuthenticator(*config)
 }

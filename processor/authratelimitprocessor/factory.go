@@ -22,7 +22,6 @@ func NewFactory() processor.Factory {
 
 func createDefaultConfig() component.Config {
 	return &Config{
-
 		RequestsPerSecond: 0,
 		Burst:             0,
 		PerTenant:         false,

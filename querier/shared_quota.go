@@ -6,69 +6,32 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"errors"
-	"math"
 	"os"
-	"regexp"
 	"strings"
-	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
-	"github.com/redis/go-redis/v9"
 )
-
-// SharedQuotaConfig enforces a verified tenant quota and a deployment quota together.
-type SharedQuotaConfig struct {
-	RedisURLFile string        `mapstructure:"redis_url_file"`
-	Namespace    string        `mapstructure:"namespace"`
-	Timeout      time.Duration `mapstructure:"timeout"`
-	Tenant       QuotaBucket   `mapstructure:"tenant"`
-	Deployment   QuotaBucket   `mapstructure:"deployment"`
-}
-
-// QuotaBucket configures a token bucket in queries per second.
-type QuotaBucket struct {
-	Rate  float64 `mapstructure:"rate"`
-	Burst int     `mapstructure:"burst"`
-}
 
 //go:embed shared_quota.lua
 var admitSharedQuota string
-
-var quotaNamespace = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type sharedQuota struct {
 	cfg    SharedQuotaConfig
 	client *redis.Client
 }
 
-const sharedQuotaTimeout = 250 * time.Millisecond
-
 var (
-	errSharedQuotaConfig  = errors.New("shared quota requires a valid namespace and timeout up to 5s")
-	errSharedQuotaBucket  = errors.New("shared quota rate must be in 0.001–1000000 with a burst in 1–1000000")
 	errSharedQuotaURLFile = errors.New("cannot read shared quota Redis URL file")
 	errSharedQuotaURL     = errors.New("invalid shared quota Redis URL")
 )
 
-func (bucket QuotaBucket) valid() bool {
-	return !math.IsNaN(bucket.Rate) && bucket.Rate >= 0.001 && bucket.Rate <= 1_000_000 &&
-		bucket.Burst >= 1 && bucket.Burst <= 1_000_000
-}
-
 func newSharedQuota(cfg SharedQuotaConfig) (*sharedQuota, error) {
-	if cfg.Timeout == 0 {
-		cfg.Timeout = sharedQuotaTimeout
-	}
-
-	if cfg.Timeout < 0 || cfg.Timeout > 5*time.Second || !quotaNamespace.MatchString(cfg.Namespace) {
-		return nil, errSharedQuotaConfig
-	}
-
-	for _, bucket := range []QuotaBucket{cfg.Tenant, cfg.Deployment} {
-		if !bucket.valid() {
-			return nil, errSharedQuotaBucket
-		}
+	err := cfg.prepare()
+	if err != nil {
+		return nil, err
 	}
 
 	url, err := os.ReadFile(cfg.RedisURLFile)

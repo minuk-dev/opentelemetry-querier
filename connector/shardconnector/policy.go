@@ -5,6 +5,11 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
+// Policy handles an unresolved route before any backend calls.
+type Policy interface {
+	Resolve(query *qdata.Query, targets []string) ([]string, error)
+}
+
 type builtinPolicy Config
 
 func (p builtinPolicy) Resolve(_ *qdata.Query, names []string) ([]string, error) {

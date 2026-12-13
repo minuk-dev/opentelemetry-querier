@@ -10,15 +10,7 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 )
 
-// errInvalidConfig is returned when the factory receives an unexpected config type.
-var errMaxRows = errors.New("crosssignalconnector max_rows must be between 0 and 10000")
-
 var errInvalidConfig = errors.New("crosssignalconnector: invalid config type")
-
-// Config configures cross-signal result size.
-type Config struct {
-	MaxRows int `mapstructure:"max_rows"`
-}
 
 // NewFactory returns the factory for the cross-signal connector.
 func NewFactory() connector.Factory {
@@ -44,8 +36,9 @@ func createConnector(
 		return nil, errInvalidConfig
 	}
 
-	if conf.MaxRows < 0 || conf.MaxRows > maxJoinRows {
-		return nil, errMaxRows
+	err := conf.validate()
+	if err != nil {
+		return nil, err
 	}
 
 	connector := New(targets)
