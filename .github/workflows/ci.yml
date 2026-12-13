@@ -54,6 +54,11 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: verify quota service admission and recovery
+        env:
+          QUERIER_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
+        run: go test -race -tags=integration ./cmd/querier -run '^TestSharedQuota'
+
       - name: verify shared quotas across replicas
         env:
           QUERIER_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
