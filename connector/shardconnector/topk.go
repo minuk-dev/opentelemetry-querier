@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 )
@@ -88,8 +89,13 @@ func rankingHeader(input *qdata.MetricSeries) *qdata.MetricSeries {
 		TemporalAggregation: input.GetTemporalAggregation(), GroupAggregation: input.GetGroupAggregation(),
 		Step: proto.CloneOf(input.GetStep()),
 	}
-	for _, edge := range input.GetTemporalBoundaries() {
-		header.TemporalBoundaries = append(header.TemporalBoundaries, proto.CloneOf(edge))
+
+	edges := input.GetTemporalBoundaries()
+	if len(edges) > 0 {
+		header.TemporalBoundaries = make([]*timestamppb.Timestamp, len(edges))
+		for i, edge := range edges {
+			header.TemporalBoundaries[i] = proto.CloneOf(edge)
+		}
 	}
 
 	return header
