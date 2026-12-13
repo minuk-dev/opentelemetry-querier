@@ -38,6 +38,7 @@ var (
 // Service is a fully assembled, runnable querier: a set of pipelines and the
 // acceptors that feed them.
 type Service struct {
+	lifecycle      serviceLifecycle
 	startFailed    bool
 	stopTelemetry  func(context.Context) error
 	concurrency    *pipeline.Concurrency
@@ -63,19 +64,13 @@ func (h host) GetComponent(kind, name string) any {
 }
 
 func newService(buildInfo component.BuildInfo) *Service {
-	return &Service{
-		startFailed:    false,
-		stopTelemetry:  nil,
-		concurrency:    nil,
-		quota:          nil,
-		breakers:       make(map[string]*pipeline.CircuitBreaker),
-		buildInfo:      buildInfo,
-		logger:         slog.Default(),
-		pipelines:      nil,
-		acceptors:      nil,
-		host:           make(host),
-		extensionOrder: nil,
-	}
+	svc := new(Service)
+	svc.breakers = make(map[string]*pipeline.CircuitBreaker)
+	svc.buildInfo = buildInfo
+	svc.logger = slog.Default()
+	svc.host = make(host)
+
+	return svc
 }
 
 // Build assembles a Service from the compiled factories and the runtime config.
@@ -135,12 +130,7 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 	return svc, nil
 }
 
-// Start starts extensions, pipelines, then acceptors.
-func (svc *Service) Start(ctx context.Context) error {
-	if svc.startFailed {
-		return errRestartFailedService
-	}
-
+func (svc *Service) start(ctx context.Context) error {
 	var started []component.Component
 
 	start := func(part component.Component) error {
@@ -170,10 +160,8 @@ func (svc *Service) Start(ctx context.Context) error {
 	return nil
 }
 
-var errRestartFailedService = errors.New("querier: rebuild service after failed startup")
-
-// Shutdown stops acceptors, pipelines, then extensions.
-func (svc *Service) Shutdown(ctx context.Context) error {
+// Stop acceptors, pipelines, then extensions.
+func (svc *Service) shutdown(ctx context.Context) error {
 	if svc.startFailed {
 		return nil
 	}

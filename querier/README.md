@@ -12,6 +12,13 @@ The assembly layer — the analogue of the collector's `otelcol`.
 - **`Build`** / **`Service`** — assembles the configured pipelines and the
   acceptors that feed them, then manages their lifecycle (`Start` / `Shutdown`).
 
+A built service owns one lifecycle. Call `Start` at most once. To restart,
+build a new service. `Shutdown` is safe before startup and after rollback.
+During startup, shutdown waits for startup or rollback to finish. If this
+wait times out, call `Shutdown` again with a fresh context. Once cleanup
+begins, the first caller supplies its deadline and later callers share the
+result unless their own wait times out.
+
 See the repository root [`config.yaml`](../config.yaml) for a fully-commented
 example.
 
