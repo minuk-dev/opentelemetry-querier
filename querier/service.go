@@ -62,11 +62,8 @@ func (h host) GetComponent(kind, name string) any {
 	return h[name]
 }
 
-// Build assembles a Service from the compiled factories and the runtime config.
-// Resolve connector dependencies downstream first, then attach transport listeners.
-// Each named pipeline owns exactly one lifecycle, even when targets are shared.
-func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Service, error) {
-	svc := &Service{
+func newService(buildInfo component.BuildInfo) *Service {
+	return &Service{
 		startFailed:    false,
 		stopTelemetry:  nil,
 		concurrency:    nil,
@@ -79,8 +76,21 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 		host:           make(host),
 		extensionOrder: nil,
 	}
+}
 
-	err := svc.configureAdmission(cfg)
+// Build assembles a Service from the compiled factories and the runtime config.
+// Resolve connector dependencies downstream first, then attach transport listeners.
+// Each named pipeline owns exactly one lifecycle, even when targets are shared.
+func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Service, error) {
+	// Callers may construct or modify a Config without going through LoadConfig.
+	err := cfg.validate()
+	if err != nil {
+		return nil, err
+	}
+
+	svc := newService(buildInfo)
+
+	err = svc.configureAdmission(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +120,7 @@ func Build(factories Factories, cfg *Config, buildInfo component.BuildInfo) (*Se
 
 	svc.configurePipelines(cfg, built, order)
 
-	err = svc.wireAcceptors(factories, cfg, built)
+	err = svc.wireAcceptors(factories, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -278,11 +288,6 @@ func (svc *Service) configurePipelines(cfg *Config, built map[string]*pipeline.P
 
 func (svc *Service) configureAdmission(cfg *Config) error {
 	for id, circuit := range cfg.Service.BackendBreakers {
-		err := circuit.Validate()
-		if err != nil {
-			return fmt.Errorf("dispatcher %q: %w", id, err)
-		}
-
 		if circuit.FailureThreshold > 0 {
 			svc.breakers[id] = pipeline.NewCircuitBreaker(circuit, svc.logger.With("backend", id))
 		}
@@ -344,10 +349,13 @@ func targetsBySignal(id string, named map[string]pipeline.Handler) (map[qdata.Si
 
 // wireAcceptors binds each pipeline's transport acceptors (skipping connector
 // sources), enforcing that an acceptor feeds exactly one pipeline.
-func (svc *Service) wireAcceptors(factories Factories, cfg *Config, built map[string]*pipeline.Pipeline) error {
+func (svc *Service) wireAcceptors(factories Factories, cfg *Config) error {
 	acceptorOwner := map[string]string{}
 
-	for name, pipelineCfg := range cfg.Service.Pipelines {
+	for _, pipe := range svc.pipelines {
+		name := pipe.Name
+
+		pipelineCfg := cfg.Service.Pipelines[name]
 		for _, accStr := range pipelineCfg.Acceptors {
 			if isConnectorID(cfg, accStr) {
 				continue
@@ -359,7 +367,7 @@ func (svc *Service) wireAcceptors(factories Factories, cfg *Config, built map[st
 
 			acceptorOwner[accStr] = name
 
-			acc, err := svc.buildAcceptor(factories, cfg, accStr, built[name])
+			acc, err := svc.buildAcceptor(factories, cfg, accStr, pipe)
 			if err != nil {
 				return err
 			}
@@ -474,11 +482,6 @@ func (svc *Service) buildDispatcher(factories Factories, cfg *Config, idStr stri
 	}
 
 	retry := cfg.Service.BackendRetries[idStr]
-
-	err = retry.Validate()
-	if err != nil {
-		return nil, fmt.Errorf("dispatcher %q: %w", idStr, err)
-	}
 
 	disp = pipeline.WithBackendRetry(disp, retry, svc.logger.With("backend", idStr))
 	if breaker := svc.breakers[idStr]; breaker != nil {

@@ -14,3 +14,15 @@ The assembly layer — the analogue of the collector's `otelcol`.
 
 See the repository root [`config.yaml`](../config.yaml) for a fully-commented
 example.
+
+## Pipeline references
+
+Both `LoadConfig` and `Build` validate the pipeline before creating components.
+A bare type such as `queryrewrite` can use factory defaults. Declare named
+instances such as `queryrewrite/team` in their component section, using
+`queryrewrite/team: {}` to request defaults. Each acceptor or processor ID
+can occur only once in a pipeline. To run two processors of the same type,
+give them different names. Separate pipelines may reuse a processor ID.
+
+A connector can appear on either side of a pipeline. Its ID must be distinct
+from every acceptor and dispatcher ID so the wiring is unambiguous.
