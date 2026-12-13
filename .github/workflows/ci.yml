@@ -57,7 +57,7 @@ jobs:
       - name: verify shared quotas across replicas
         env:
           QUERIER_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
-        run: go test -race -tags=integration ./querier -run '^TestSharedQuotaAcrossReplicas$'
+        run: go test -race -tags=integration ./querier ./cmd/querier -run '^TestSharedQuota'
 
   discover-modules:
     name: discover modules
