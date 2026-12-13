@@ -113,3 +113,8 @@ outside the active response window. Equal timestamps preserve target and input
 order. Rejected candidates still count towards input budgets. Search metadata
 covers all targets, including those with no winning records. Without a limit,
 the coordinator retains and sorts the full output.
+
+Negative search counters and totals that overflow a signed 64-bit integer
+fail the query with `Unavailable`, even when the contributing records fall
+outside the requested page. Missing counts stay unknown and lower bounds
+remain lower bounds.
