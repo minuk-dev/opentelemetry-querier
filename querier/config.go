@@ -16,6 +16,10 @@ import (
 )
 
 var (
+	errNilConfig              = errors.New("querier: nil configuration")
+	errAmbiguousConnector     = errors.New("querier: ambiguous connector ID")
+	errDuplicateReference     = errors.New("use distinct IDs within one pipeline")
+	errNotConfigured          = errors.New("named component is not configured")
 	errUnknownCircuitBackend  = errors.New("backend_circuit_breakers references unknown dispatcher")
 	errRetryUnknownDispatcher = errors.New("backend_retries references unknown dispatcher")
 	errNegativeQueryTimeout   = errors.New("query_timeout must be non-negative")
@@ -101,36 +105,95 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func (c *Config) validate() error {
-	err := c.validateBackends()
-	if err != nil {
-		return err
+	if c == nil {
+		return errNilConfig
 	}
 
 	if len(c.Service.Pipelines) == 0 {
 		return errEmptyPipelines
 	}
 
-	for name, pipe := range c.Service.Pipelines {
-		if pipe.QueryTimeout < 0 {
-			return fmt.Errorf("pipeline %q: %w", name, errNegativeQueryTimeout)
+	for id := range c.Connectors {
+		if _, ok := c.Acceptors[id]; ok {
+			return fmt.Errorf("%w %q also declared as acceptor", errAmbiguousConnector, id)
 		}
 
-		err := pipe.QueryBudget.Validate()
+		if _, ok := c.Dispatchers[id]; ok {
+			return fmt.Errorf("%w %q also declared as dispatcher", errAmbiguousConnector, id)
+		}
+	}
+
+	err := c.validateBackends()
+	if err != nil {
+		return err
+	}
+
+	for name, pipe := range c.Service.Pipelines {
+		err := c.validatePipeline(name, pipe)
 		if err != nil {
 			return fmt.Errorf("pipeline %q: %w", name, err)
 		}
+	}
 
-		_, err = pipelineSignal(name)
+	return nil
+}
+
+func (c *Config) validatePipeline(name string, pipe PipelineConfig) error {
+	_, err := pipelineSignal(name)
+	if err != nil {
+		return err
+	}
+
+	if pipe.QueryTimeout < 0 {
+		return errNegativeQueryTimeout
+	}
+
+	err = pipe.QueryBudget.Validate()
+	if err != nil {
+		return fmt.Errorf("query budget: %w", err)
+	}
+
+	if len(pipe.Acceptors) == 0 {
+		return errNoAcceptors
+	}
+
+	if len(pipe.Dispatchers) != 1 {
+		return errDispatcherCount
+	}
+
+	err = validateReferences("acceptor", pipe.Acceptors, c.Acceptors, c.Connectors)
+	if err != nil {
+		return err
+	}
+
+	err = validateReferences("processor", pipe.Processors, c.Processors, nil)
+	if err != nil {
+		return err
+	}
+
+	return validateReferences("dispatcher", pipe.Dispatchers, c.Dispatchers, c.Connectors)
+}
+
+// Bare types may use factory defaults. Named instances must resolve exactly
+// so a typo cannot silently discard a configured policy or endpoint.
+func validateReferences(kind string, refs []string, components, connectors map[string]map[string]any) error {
+	seen := make(map[component.ID]struct{}, len(refs))
+	for _, ref := range refs {
+		id, err := parseID(ref)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s %q: %w", kind, ref, err)
 		}
 
-		if len(pipe.Acceptors) == 0 {
-			return fmt.Errorf("%w: %q", errNoAcceptors, name)
+		if _, ok := seen[id]; ok {
+			return fmt.Errorf("duplicate %s %q: %w", kind, ref, errDuplicateReference)
 		}
 
-		if len(pipe.Dispatchers) != 1 {
-			return fmt.Errorf("%w: %q", errDispatcherCount, name)
+		seen[id] = struct{}{}
+		_, configured := components[ref]
+
+		_, connector := connectors[ref]
+		if id.Name() != "" && !configured && !connector {
+			return fmt.Errorf("%s %q: %w", kind, ref, errNotConfigured)
 		}
 	}
 

@@ -57,3 +57,68 @@ func TestLoadConfigPipelineSignalTyping(t *testing.T) {
 		})
 	}
 }
+
+func TestPipelineReferences(t *testing.T) {
+	t.Parallel()
+
+	const base = `
+acceptors: {otqp/public: {}}
+processors: {tenant/a: {}, tenant/b: {}}
+dispatchers: {store/main: {}}
+connectors: {%s}
+service:
+  pipelines:
+    metrics/front:
+      acceptors: [%s]
+      processors: [%s]
+      dispatchers: [%s]
+    metrics/other:
+      acceptors: [otqp]
+      processors: [tenant/a]
+      dispatchers: [store/main]
+`
+
+	for _, testCase := range []struct {
+		name, connectors, input, processors, output, want string
+	}{
+		{"distinct instances and cross-pipeline reuse", "", "otqp/public", "tenant/a, tenant/b", "store/main", ""},
+		{"duplicate processor", "", "otqp/public", "tenant/a, tenant/a", "store/main", "tenant/a"},
+		{"duplicate input", "", "otqp/public, otqp/public", "", "store/main", "otqp/public"},
+		{"missing named processor", "", "otqp/public", "tenant/wrong", "store/main", "tenant/wrong"},
+		{"missing named input", "", "otqp/typo", "", "store/main", "otqp/typo"},
+		{"missing named output", "", "otqp/public", "", "store/typo", "store/typo"},
+		{"connector masks acceptor", "otqp/public: {}", "otqp/public", "", "store/main", "ambiguous"},
+		{"connector masks dispatcher", "store/main: {}", "otqp/public", "", "store/main", "ambiguous"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := fmt.Sprintf(base, testCase.connectors, testCase.input, testCase.processors, testCase.output)
+
+			_, err := querier.LoadConfig(writeConfig(t, body))
+			if testCase.want == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.ErrorContains(t, err, testCase.want)
+		})
+	}
+}
+
+func TestBuildRevalidatesPipeline(t *testing.T) {
+	t.Parallel()
+	cfg, err := querier.LoadConfig(writeConfig(t, pipelineConfig("metrics")))
+	require.NoError(t, err)
+
+	spec := cfg.Service.Pipelines["metrics"]
+	spec.Processors = []string{"tenant", "tenant"}
+	cfg.Service.Pipelines["metrics"] = spec
+
+	var factories querier.Factories
+
+	_, err = querier.Build(factories, cfg, buildInfo())
+	require.ErrorContains(t, err, "duplicate processor")
+	require.ErrorContains(t, err, "metrics")
+}
