@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"container/heap"
 	"context"
+	"math"
 	"slices"
 
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
@@ -46,7 +47,10 @@ func (s *logSelection) add(ctx context.Context, part *qdata.Logs) error {
 		s.incomplete = true
 		s.logs.SearchMetadata = nil
 	} else if !s.incomplete {
-		mergeSearchMetadata(&s.logs, part.GetSearchMetadata())
+		err := mergeSearchMetadata(&s.logs, part.GetSearchMetadata())
+		if err != nil {
+			return err
+		}
 	}
 
 	if s.options.GetLimit() <= 0 {
@@ -147,30 +151,58 @@ func (s *logSelection) finish() *qdata.Logs {
 	return &s.logs
 }
 
-func mergeSearchMetadata(logs *qdata.Logs, part *pb.SearchMetadata) {
+func mergeSearchMetadata(logs *qdata.Logs, part *pb.SearchMetadata) error {
 	if logs.SearchMetadata == nil {
 		logs.SearchMetadata = proto.CloneOf(part)
 
-		return
+		return nil
 	}
 
 	meta := logs.SearchMetadata
 	if meta.GetTotal() == nil || part.GetTotal() == nil || meta.GetTotal().Value == nil || part.GetTotal().Value == nil {
 		meta.Total = nil
 	} else {
-		*meta.Total.Value += part.GetTotal().GetValue()
+		if !addCount(meta.GetTotal().Value, part.GetTotal().GetValue()) {
+			return invalidResult()
+		}
+
 		if part.GetTotal().GetRelation() != "eq" {
 			meta.Total.Relation = "gte"
 		}
 	}
 
+	return mergeShardCounts(meta, part)
+}
+
+func mergeShardCounts(meta, part *pb.SearchMetadata) error {
 	if meta.GetShards() == nil || part.GetShards() == nil {
 		meta.Shards = nil
 
-		return
+		return nil
 	}
 
-	meta.Shards.Total += part.GetShards().GetTotal()
-	meta.Shards.Successful += part.GetShards().GetSuccessful()
-	meta.Shards.Skipped += part.GetShards().GetSkipped()
+	if !addCount(&meta.Shards.Total, part.GetShards().GetTotal()) ||
+		!addCount(&meta.Shards.Successful, part.GetShards().GetSuccessful()) ||
+		!addCount(&meta.Shards.Skipped, part.GetShards().GetSkipped()) {
+		return invalidResult()
+	}
+
+	return nil
+}
+
+func addCount(sum *int64, delta int64) bool {
+	if delta < 0 || *sum > math.MaxInt64-delta {
+		return false
+	}
+
+	*sum += delta
+
+	return true
+}
+
+func invalidSearchMetadata(meta *pb.SearchMetadata) bool {
+	shards := meta.GetShards()
+
+	return meta.GetTimedOut() || meta.GetTotal().GetValue() < 0 || shards.GetFailed() != 0 ||
+		shards.GetTotal() < 0 || shards.GetSuccessful() < 0 || shards.GetSkipped() < 0
 }

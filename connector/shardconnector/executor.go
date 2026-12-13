@@ -156,7 +156,7 @@ func (budget *resultBudget) add(executor *Executor, result *qdata.Result) error 
 	meta := result.GetLogs().GetSearchMetadata()
 	if executor.signal == qdata.SignalMetrics && result.GetMetrics() == nil ||
 		executor.signal == qdata.SignalLogs && result.GetLogs() == nil ||
-		meta.GetTimedOut() || meta.GetShards().GetFailed() > 0 {
+		invalidSearchMetadata(meta) {
 		return invalidResult()
 	}
 
