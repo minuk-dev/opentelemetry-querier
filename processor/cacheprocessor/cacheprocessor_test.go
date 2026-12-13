@@ -11,6 +11,7 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/processor"
 	"github.com/minuk-dev/opentelemetry-querier/processor/cacheprocessor"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
+	"github.com/minuk-dev/opentelemetry-querier/qerror"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -312,31 +313,44 @@ func verifyDrain(t *testing.T, leave bool) {
 
 	err := cache.Shutdown(deadline)
 
+	// Observe both waiters and the worker before test cleanup can release them.
 	synctest.Wait()
+
+	canceledBeforeCleanup, returned := canceled.Load(), len(finished)
+
 	cancel()
 	close(release)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.EqualValues(t, 1, canceled.Load())
-	require.Error(t, <-finished)
-	require.Error(t, <-finished)
+	require.EqualValues(t, 1, canceledBeforeCleanup)
+	require.Equal(t, 2, returned)
+
+	checkWaiterErrors(t, finished, leave)
 	require.NoError(t, cache.Shutdown(t.Context()))
 	_, err = cache.ProcessDispatch(t.Context(), query, next, respond)
 	require.Error(t, err)
 	require.EqualValues(t, 1, calls.Load())
 }
 
+func checkWaiterErrors(t *testing.T, finished <-chan error, leave bool) {
+	t.Helper()
+
+	for range 2 {
+		result := <-finished
+		require.Error(t, result)
+
+		if !leave {
+			require.Equal(t, qerror.CodeUnavailable, qerror.CodeOf(result))
+		}
+	}
+}
+
 func TestShutdownBeforeFirstQuery(t *testing.T) {
 	t.Parallel()
 
-	var cfg cacheprocessor.Config
-
-	cfg.TTL = time.Hour
-	cfg.MaxBytes = 4096
-	cache, err := cacheprocessor.New(cfg)
-	require.NoError(t, err)
+	cache, _ := shutdownFixture(t)
 	require.NoError(t, cache.Shutdown(t.Context()))
 	require.NoError(t, cache.Shutdown(t.Context()))
-	_, err = cache.ProcessDispatch(t.Context(), nil, nil, nil)
+	_, err := cache.ProcessDispatch(t.Context(), nil, nil, nil)
 	require.Error(t, err)
 }
 
