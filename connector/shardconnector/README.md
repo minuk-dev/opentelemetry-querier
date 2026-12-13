@@ -105,6 +105,9 @@ For multiple targets the planner can send the innermost `count`, `min` or
 step, then ranks the combined counts. Empty shards contribute no rows.
 Input byte and item budgets apply to returned partials. Raw `sum` and
 `avg` retain global evaluation for numeric stability and correct weighting.
+When ranking existing series, `topk` preserves the source identity, temporal
+and group aggregations, step and explicit window boundaries. Ranking selects
+points per evaluation timestamp without redefining the source windows.
 Single-target routes always send the original query.
 
 

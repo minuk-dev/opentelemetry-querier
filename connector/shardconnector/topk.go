@@ -62,9 +62,7 @@ func (c *candidates) offer(source *rankingSource, point *qdata.MetricPoint, ordi
 	}
 
 	if source.header == nil {
-		source.header = &qdata.MetricSeries{
-			Name: source.input.GetName(), Type: source.input.GetType(), Attributes: proto.CloneOf(source.input.GetAttributes()),
-		}
+		source.header = rankingHeader(source.input)
 	}
 
 	item.series = source.header
@@ -82,4 +80,17 @@ func (c *candidates) sorted() candidates {
 	slices.SortFunc(*c, rank)
 
 	return *c
+}
+
+func rankingHeader(input *qdata.MetricSeries) *qdata.MetricSeries {
+	header := &qdata.MetricSeries{
+		Name: input.GetName(), Type: input.GetType(), Attributes: proto.CloneOf(input.GetAttributes()),
+		TemporalAggregation: input.GetTemporalAggregation(), GroupAggregation: input.GetGroupAggregation(),
+		Step: proto.CloneOf(input.GetStep()),
+	}
+	for _, edge := range input.GetTemporalBoundaries() {
+		header.TemporalBoundaries = append(header.TemporalBoundaries, proto.CloneOf(edge))
+	}
+
+	return header
 }
