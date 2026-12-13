@@ -21,69 +21,9 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// DefaultSubjectHeader is the conventional request header carrying the subject
-// (user) id when subject_header is not configured.
-const DefaultSubjectHeader = "X-Scope-User"
-
 // MetadataSubject is the metadata key holding the resolved subject id, set for
 // downstream processors and observability.
 const MetadataSubject = "authz.subject"
-
-// Policy effects. Any value other than these is rejected at construction.
-const (
-	EffectAllow = "allow"
-	EffectDeny  = "deny"
-)
-
-// EnforceLabel is a matcher injected into an allowed query to scope what the
-// subject can see. It mirrors queryrewrite's EnforceLabel so a rule can pin a
-// static value or the resolved tenant id.
-type EnforceLabel struct {
-	// Name is the label to constrain.
-	Name string `mapstructure:"name"`
-	// Value is a static matcher value; ignored when FromTenant is true.
-	Value string `mapstructure:"value"`
-	// FromTenant uses the resolved tenant id as the matcher value.
-	FromTenant bool `mapstructure:"from_tenant"`
-}
-
-// Rule is one entry in the ordered policy. The first rule whose Subjects match
-// the resolved subject decides the outcome; a rule with no Subjects is a
-// catch-all.
-type Rule struct {
-	// Subjects lists the subject ids this rule applies to. Empty matches any
-	// subject (catch-all), letting a trailing rule express a per-policy default.
-	Subjects []string `mapstructure:"subjects"`
-	// Effect is "allow" or "deny"; empty defaults to "deny".
-	Effect string `mapstructure:"effect"`
-	// EnforceLabels are injected when the rule allows the query.
-	EnforceLabels []EnforceLabel `mapstructure:"enforce_labels"`
-}
-
-// GroupRule grants or denies requests by a verified group name.
-type GroupRule struct {
-	Groups        []string       `mapstructure:"groups"`
-	Effect        string         `mapstructure:"effect"`
-	EnforceLabels []EnforceLabel `mapstructure:"enforce_labels"`
-}
-
-// Config configures subject resolution and the authorization policy.
-type Config struct {
-	GroupRules []GroupRule `mapstructure:"group_rules"`
-	// SubjectHeader is the request header carrying the subject id.
-	SubjectHeader string `mapstructure:"subject_header"`
-	// FromTenant resolves the subject from the tenant id instead of the header.
-	FromTenant bool `mapstructure:"from_tenant"`
-	// DefaultSubject is used when neither the header nor the tenant resolves one.
-	DefaultSubject string `mapstructure:"default_subject"`
-	// Required rejects queries for which no subject resolves.
-	Required bool `mapstructure:"required"`
-	// DefaultEffect ("allow" or "deny") applies when no rule matches; empty
-	// defaults to "deny" so the processor fails closed.
-	DefaultEffect string `mapstructure:"default_effect"`
-	// Rules is the ordered policy; the first matching rule wins.
-	Rules []Rule `mapstructure:"rules"`
-}
 
 // Processor authorizes queries per subject.
 type Processor struct {
@@ -123,13 +63,7 @@ func addRequirements(requirements *processor.SecurityRequirements, effect string
 // New builds the processor, applying defaults. Callers should Validate the
 // config first (the factory does); New assumes a valid effect set.
 func New(cfg Config) *Processor {
-	if cfg.SubjectHeader == "" {
-		cfg.SubjectHeader = DefaultSubjectHeader
-	}
-
-	if cfg.DefaultEffect == "" {
-		cfg.DefaultEffect = EffectDeny
-	}
+	cfg.applyDefaults()
 
 	return &Processor{Base: processor.Base{}, cfg: cfg}
 }

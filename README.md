@@ -103,11 +103,24 @@ $ for m in $(find . -name go.mod -not -path './.git/*'); do (cd "$(dirname "$m")
 | [`component/`](./component) | Type, ID, Component, Factory, Settings |
 | [`qdata/`](./qdata) · [`qerror/`](./qerror) | query/result model · coded errors |
 | [`acceptor/`](./acceptor) · [`processor/`](./processor) · [`dispatcher/`](./dispatcher) | category interfaces + concrete components |
+| [`extension/`](./extension) · [`connector/`](./connector) | service extensions and pipeline connectors |
 | [`pipeline/`](./pipeline) · [`querier/`](./querier) | pipeline wiring · assembly |
 | [`cmd/builder/`](./cmd/builder) · [`cmd/querier/`](./cmd/querier) | ocb-style builder · generated distribution |
 
-Config is decoded with `mapstructure` (snake_case keys); lint runs the full
-golangci-lint set (see [`.golangci.yml`](./.golangci.yml)).
+### Reading a component
+
+Each concrete component uses the same file layout. For example, to follow a
+tenant setting from YAML to a query, start in [tenantprocessor](./processor/tenantprocessor).
+
+| File | What to look for |
+| --- | --- |
+| [`config.go`](./processor/tenantprocessor/config.go) | Configuration fields, `mapstructure` keys, defaulting rules and validation |
+| [`factory.go`](./processor/tenantprocessor/factory.go) | `NewFactory`, the registered type, default configuration and component creation |
+| [`tenantprocessor.go`](./processor/tenantprocessor/tenantprocessor.go) | The runtime instance and how it processes a query |
+
+The [builder manifest](./builder.yaml) selects the factories available to the
+distribution. [Service configuration](./config.yaml) selects their instances
+and pipeline order. See [the lint configuration](./.golangci.yml) for lint rules.
 
 ## Status
 

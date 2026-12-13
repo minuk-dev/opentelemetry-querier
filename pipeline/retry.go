@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -11,30 +10,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
-
-var (
-	errBackendRetryBounds  = errors.New("backend retry attempts must be 0–10 and backoff must be 0–1m")
-	errBackendRetryBackoff = errors.New("backend retries require positive backoff")
-)
-
-// RetryConfig controls additional read attempts for one backend.
-type RetryConfig struct {
-	MaxAttempts int           `mapstructure:"max_attempts"`
-	Backoff     time.Duration `mapstructure:"backoff"`
-}
-
-// Validate rejects unbounded or invalid retry settings.
-func (c RetryConfig) Validate() error {
-	if c.MaxAttempts < 0 || c.MaxAttempts > 10 || c.Backoff < 0 || c.Backoff > time.Minute {
-		return errBackendRetryBounds
-	}
-
-	if c.MaxAttempts > 1 && c.Backoff == 0 {
-		return errBackendRetryBackoff
-	}
-
-	return nil
-}
 
 // WithBackendRetry wraps a read dispatcher while preserving lifecycle calls.
 func WithBackendRetry(next dispatcher.Dispatcher, cfg RetryConfig, logger *slog.Logger) dispatcher.Dispatcher {

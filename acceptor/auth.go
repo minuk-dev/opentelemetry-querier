@@ -22,12 +22,6 @@ type ServerAuthenticator = auth.ServerAuthenticator
 // AuthenticatorFunc adapts a stateless verifier.
 type AuthenticatorFunc = auth.AuthenticatorFunc
 
-// AuthConfig references a service extension by ID.
-type AuthConfig struct {
-	Authenticator string `mapstructure:"authenticator"`
-	TenantHeader  string `mapstructure:"tenant_header"`
-}
-
 // WithAuthentication authenticates the sanitized transport headers and binds the selected tenant.
 func WithAuthentication(
 	next pipeline.Handler, verifier ServerAuthenticator, tenantHeader string, timeout time.Duration,

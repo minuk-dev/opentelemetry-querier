@@ -15,9 +15,13 @@ var errInvalidConfig = errors.New("cache: invalid config type")
 func NewFactory() processor.Factory {
 	return processor.NewFactory(
 		component.MustNewType("cache"),
-		func() component.Config { return new(Config) },
+		createDefaultConfig,
 		createProcessor,
 	)
+}
+
+func createDefaultConfig() component.Config {
+	return new(Config)
 }
 
 func createProcessor(_ context.Context, _ component.Settings, cfg component.Config) (processor.Processor, error) {

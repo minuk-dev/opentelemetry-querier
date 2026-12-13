@@ -1,31 +1,12 @@
 package pipeline
 
 import (
-	"errors"
 	"math/big"
 	"time"
 
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
-
-var errNegativeCostBudget = errors.New("query budgets must be non-negative")
-
-// CostBudget limits estimated work before dispatch. Zero disables a limit.
-type CostBudget struct {
-	MaxRange     time.Duration `mapstructure:"max_range"`
-	MaxPoints    int64         `mapstructure:"max_points"`
-	MaxPlanNodes int64         `mapstructure:"max_plan_nodes"`
-}
-
-// Validate rejects negative query budgets.
-func (b CostBudget) Validate() error {
-	if b.MaxRange < 0 || b.MaxPoints < 0 || b.MaxPlanNodes < 0 {
-		return errNegativeCostBudget
-	}
-
-	return nil
-}
 
 func (b CostBudget) check(query *qdata.Query) error {
 	var disabled CostBudget

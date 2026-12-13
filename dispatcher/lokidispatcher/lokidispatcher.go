@@ -23,26 +23,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// DefaultEndpoint is the upstream base URL when the config leaves it unset.
-const DefaultEndpoint = "http://localhost:3100"
-
-// DefaultTenantHeader is forwarded to the upstream to scope multi-tenant reads;
-// Loki reads the tenant id from this header.
-const DefaultTenantHeader = "X-Scope-OrgID"
-
-// DefaultLimit bounds the number of log entries requested when unset.
-const DefaultLimit = 100
-
-// DefaultDirection is the scan direction Loki uses when unset; "backward"
-// returns the most recent lines first, matching Loki's own default.
-const DefaultDirection = directionBackward
-
-// defaultTimeout bounds each upstream request when the config leaves it unset.
-const defaultTimeout = 30 * time.Second
-
-// maxResponseBytes bounds the decoded body before JSON parsing.
-const maxResponseBytes = dispatcher.MaxResponseBytes
-
 // defaultRangeLookback is the start-to-end window used when a range query
 // arrives with no start bound set.
 const defaultRangeLookback = time.Hour
@@ -56,25 +36,6 @@ const (
 	entryFields = 2
 )
 
-// Config configures the upstream Loki.
-type Config struct {
-	MaxResponseBytes int64 `mapstructure:"max_response_bytes"`
-	MaxSeries        int   `mapstructure:"max_series"`
-	MaxSamples       int   `mapstructure:"max_samples"`
-	MaxRecords       int   `mapstructure:"max_records"`
-	// Endpoint is the upstream base URL, e.g. http://localhost:3100.
-	Endpoint string `mapstructure:"endpoint"`
-	// TenantHeader is the header used to forward the resolved tenant id.
-	TenantHeader string `mapstructure:"tenant_header"`
-	// Timeout bounds each upstream request; defaults to 30s.
-	Timeout time.Duration `mapstructure:"timeout"`
-	// Limit caps the number of log entries returned; defaults to 100.
-	Limit int `mapstructure:"limit"`
-	// Direction is the scan direction, "forward" or "backward"; defaults to
-	// "backward".
-	Direction string `mapstructure:"direction"`
-}
-
 // Dispatcher talks to an upstream Loki.
 type Dispatcher struct {
 	dispatcher.Base
@@ -85,29 +46,7 @@ type Dispatcher struct {
 
 // New builds the dispatcher, applying defaults.
 func New(cfg Config) *Dispatcher {
-	if cfg.MaxResponseBytes < 0 || cfg.MaxResponseBytes > maxResponseBytes {
-		cfg.MaxResponseBytes = 0
-	}
-
-	if cfg.Endpoint == "" {
-		cfg.Endpoint = DefaultEndpoint
-	}
-
-	if cfg.TenantHeader == "" {
-		cfg.TenantHeader = DefaultTenantHeader
-	}
-
-	if cfg.Timeout == 0 {
-		cfg.Timeout = defaultTimeout
-	}
-
-	if cfg.Limit == 0 {
-		cfg.Limit = DefaultLimit
-	}
-
-	if cfg.Direction == "" {
-		cfg.Direction = DefaultDirection
-	}
+	cfg.applyDefaults()
 
 	return &Dispatcher{
 		Base:   dispatcher.Base{},

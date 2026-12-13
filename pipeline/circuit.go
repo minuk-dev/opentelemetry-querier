@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -12,24 +11,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
-
-var errCircuitConfig = errors.New("invalid backend circuit breaker settings")
-
-// CircuitConfig controls a dispatcher ID's circuit breaker.
-type CircuitConfig struct {
-	FailureThreshold int           `mapstructure:"failure_threshold"`
-	OpenFor          time.Duration `mapstructure:"open_for"`
-	ProbeLimit       int           `mapstructure:"probe_limit"`
-}
-
-// Validate rejects invalid circuit breaker thresholds and durations.
-func (c CircuitConfig) Validate() error {
-	if c.FailureThreshold < 0 || c.OpenFor < 0 || c.ProbeLimit < 0 || (c.FailureThreshold > 0 && c.OpenFor == 0) {
-		return errCircuitConfig
-	}
-
-	return nil
-}
 
 type circuitState int
 

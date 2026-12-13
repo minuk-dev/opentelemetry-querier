@@ -3,39 +3,17 @@ package basicauthextension
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 
-	"github.com/minuk-dev/opentelemetry-querier/component"
-	"github.com/minuk-dev/opentelemetry-querier/component/extension"
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
-	"golang.org/x/crypto/bcrypt"
-)
-
-// Config authenticates clients against mounted bcrypt hashes.
-type Config struct {
-	Authority string                  `mapstructure:"authority"`
-	Realm     string                  `mapstructure:"realm"`
-	Accounts  map[string]BasicAccount `mapstructure:"accounts"`
-}
-
-// BasicAccount maps one username to a password hash and verified tenant scope.
-type BasicAccount struct {
-	HashFile string   `mapstructure:"hash_file"`
-	Tenants  []string `mapstructure:"tenants"`
-}
-
-var (
-	errBasicConfig  = errors.New("basic identity requires authority, realm and accounts")
-	errBasicRealm   = errors.New("basic realm must contain printable ASCII")
-	errBasicAccount = errors.New("each basic account needs a valid username and tenant scope")
-	errBasicHash    = errors.New("basic hash must be bcrypt with cost between 10 and 16")
 )
 
 const (
@@ -58,12 +36,9 @@ type basicCredentials struct {
 }
 
 func basicAuthenticator(cfg Config) (auth.AuthenticatorFunc, error) {
-	if cfg.Authority == "" || cfg.Realm == "" || len(cfg.Accounts) == 0 {
-		return nil, errBasicConfig
-	}
-
-	if strings.ContainsFunc(cfg.Realm, func(character rune) bool { return character < ' ' || character > '~' }) {
-		return nil, errBasicRealm
+	err := cfg.validate()
+	if err != nil {
+		return nil, err
 	}
 
 	store := basicCredentials{
@@ -144,22 +119,4 @@ func (store basicCredentials) authenticate(_ context.Context, headers http.Heade
 		},
 		Tenants: record.tenants,
 	}, nil
-}
-
-var errInvalidConfig = errors.New("basicauth: invalid config type")
-
-// NewFactory registers the basicauth extension.
-func NewFactory() extension.Factory {
-	return extension.NewFactory(
-		component.MustNewType("basicauth"), func() component.Config { return new(Config) }, create,
-	)
-}
-
-func create(_ context.Context, _ component.Settings, cfg component.Config) (extension.Extension, error) {
-	config, ok := cfg.(*Config)
-	if !ok {
-		return nil, errInvalidConfig
-	}
-
-	return basicAuthenticator(*config)
 }

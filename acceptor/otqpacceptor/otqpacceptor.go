@@ -31,14 +31,8 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// Default OTQP endpoints, mirroring OTLP's 4317 (gRPC) / 4318 (HTTP) with a "27"
-// query twist.
-const (
-	DefaultGRPCEndpoint = "0.0.0.0:4327"
-	DefaultHTTPEndpoint = "0.0.0.0:4328"
-	// HTTPQueryPath is the OTQP/HTTP unary query endpoint.
-	HTTPQueryPath = "/v1/query"
-)
+// HTTPQueryPath is the OTQP/HTTP unary query endpoint.
+const HTTPQueryPath = "/v1/query"
 
 // readHeaderTimeout bounds how long the HTTP server waits for request headers
 // (mitigates Slowloris).
@@ -47,12 +41,6 @@ const (
 	readRequestTimeout = 20 * time.Second
 	maxRequestBytes    = 4 << 20
 )
-
-// Config configures the OTQP acceptor. An empty endpoint disables that transport.
-type Config struct {
-	GRPCEndpoint string `mapstructure:"grpc_endpoint"`
-	HTTPEndpoint string `mapstructure:"http_endpoint"`
-}
 
 // Acceptor serves OTQP over gRPC and/or HTTP.
 type Acceptor struct {
@@ -70,10 +58,7 @@ type Acceptor struct {
 
 // New builds an OTQP acceptor bound to the given pipeline Handler.
 func New(cfg Config, handler pipeline.Handler) *Acceptor {
-	if cfg.GRPCEndpoint == "" && cfg.HTTPEndpoint == "" {
-		cfg.GRPCEndpoint = DefaultGRPCEndpoint
-		cfg.HTTPEndpoint = DefaultHTTPEndpoint
-	}
+	cfg.applyDefaults()
 
 	return &Acceptor{cfg: cfg, handler: handler, grpcServer: nil, httpServer: nil, grpcAddr: "", httpAddr: ""}
 }

@@ -3,7 +3,6 @@ package shardconnector
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,38 +15,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 )
 
-// Config selects independently registered routing and fallback implementations.
-type Config struct {
-	MaxReadBytes int64   `mapstructure:"max_read_bytes"`
-	Strategy     Routing `mapstructure:"strategy"`
-	Fallback     string  `mapstructure:"fallback"`
-	DefaultShard string  `mapstructure:"default_shard"`
-	Parallelism  int     `mapstructure:"parallelism"`
-	MaxItems     int     `mapstructure:"max_items"`
-	MaxBytes     int64   `mapstructure:"max_bytes"`
-
-	// PartialAggregation enables shard-local min, max and count for compatible targets.
-	PartialAggregation bool `mapstructure:"partial_aggregation"`
-}
-
-// Routing describes the default label partition or selects a custom strategy.
-type Routing struct {
-	Type   string            `mapstructure:"type"`
-	Label  string            `mapstructure:"label"`
-	Routes map[string]string `mapstructure:"routes"`
-}
-
-// Strategy selects target IDs. An empty selection invokes the configured policy.
-// The executor derives isolated subqueries from the original authorized query.
-type Strategy interface {
-	Select(query *qdata.Query, targets []string) []string
-}
-
-// Policy handles an unresolved route before any backend calls.
-type Policy interface {
-	Resolve(query *qdata.Query, targets []string) ([]string, error)
-}
-
 // Registry supplies additional strategies and policies to a custom distribution.
 // Implementations must be safe for concurrent calls.
 type Registry struct {
@@ -57,8 +24,6 @@ type Registry struct {
 
 type factory struct{ Registry }
 
-var errConfig = errors.New("invalid shard connector configuration")
-
 // NewFactory registers the built-in label strategy and all three policies.
 func NewFactory() connector.Factory { return new(factory) }
 
@@ -66,6 +31,7 @@ func NewFactory() connector.Factory { return new(factory) }
 func NewFactoryWithRegistry(registry Registry) connector.Factory { return &factory{Registry: registry} }
 
 func (*factory) Type() component.Type { return component.MustNewType("shard") }
+
 func (*factory) CreateDefaultConfig() component.Config {
 	cfg := new(Config)
 	cfg.Strategy.Type = "label"
@@ -102,8 +68,13 @@ func (f *factory) CreateNamedConnector(
 	_ context.Context, _ component.Settings, raw component.Config, targets map[string]pipeline.Handler,
 ) (connector.Connector, error) {
 	cfg, ok := raw.(*Config)
-	if !ok || cfg == nil || cfg.Parallelism <= 0 || cfg.MaxItems <= 0 || cfg.MaxBytes <= 0 || cfg.MaxReadBytes < 0 {
+	if !ok || cfg == nil {
 		return nil, errConfig
+	}
+
+	err := cfg.validate()
+	if err != nil {
+		return nil, err
 	}
 
 	signal, err := targetSignal(targets)
@@ -144,15 +115,6 @@ func targetSignal(targets map[string]pipeline.Handler) (qdata.Signal, error) {
 	}
 
 	return signal, nil
-}
-
-// ValidateInput rejects cross-signal sharding at assembly time.
-func (e *Executor) ValidateInput(signal qdata.Signal) error {
-	if signal != e.signal {
-		return fmt.Errorf("%w: input %s does not match targets %s", errConfig, signal, e.signal)
-	}
-
-	return nil
 }
 
 func (e *Executor) configure() error {

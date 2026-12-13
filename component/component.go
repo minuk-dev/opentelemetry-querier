@@ -63,31 +63,6 @@ func (f ShutdownFunc) Shutdown(ctx context.Context) error {
 	return f(ctx)
 }
 
-// Config is the marker type for a component's configuration, matching
-// component.Config. Concrete configs are plain structs decoded from the config.
-type Config any
-
-// Validator is optionally implemented by a Config to validate itself after
-// decoding (cf. the collector's xconfmap.Validator).
-type Validator interface {
-	Validate() error
-}
-
-// ValidateConfig runs Config.Validate if implemented.
-func ValidateConfig(cfg Config) error {
-	validator, ok := cfg.(Validator)
-	if !ok {
-		return nil
-	}
-
-	err := validator.Validate()
-	if err != nil {
-		return fmt.Errorf("component: validate config: %w", err)
-	}
-
-	return nil
-}
-
 // BuildInfo describes the running distribution, surfaced to components via
 // Settings (cf. component.BuildInfo).
 type BuildInfo struct {
@@ -104,17 +79,6 @@ type Settings struct {
 	Logger *slog.Logger
 	// BuildInfo describes the distribution.
 	BuildInfo BuildInfo
-}
-
-// Factory is the base factory contract shared by every component category,
-// mirroring component.Factory. Category factories embed it and add a Create*
-// method.
-type Factory interface {
-	// Type returns the component type this factory produces.
-	Type() Type
-	// CreateDefaultConfig returns a fresh, fully-defaulted config value that the
-	// config is decoded into.
-	CreateDefaultConfig() Config
 }
 
 // Type is a validated component type name (e.g. "otqp", "queryrewrite").

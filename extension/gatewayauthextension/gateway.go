@@ -5,35 +5,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strings"
 
-	"github.com/minuk-dev/opentelemetry-querier/component"
-	"github.com/minuk-dev/opentelemetry-querier/component/extension"
 	"github.com/minuk-dev/opentelemetry-querier/component/extension/auth"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-const minGatewaySecretBytes = 32
-
-var (
-	errConfig            = errors.New("gateway identity requires authority and secret_file")
-	errGatewaySecretSize = errors.New("gateway identity secret must be at least 32 bytes")
-)
-
-// Config trusts assertions authenticated by a dedicated gateway secret.
-type Config struct {
-	Authority  string `mapstructure:"authority"`
-	SecretFile string `mapstructure:"secret_file"`
-}
-
 func gatewayAuthenticator(cfg Config) (auth.AuthenticatorFunc, error) {
-	if cfg.Authority == "" || cfg.SecretFile == "" {
-		return nil, errConfig
+	err := cfg.validate()
+	if err != nil {
+		return nil, err
 	}
 
 	secret, err := os.ReadFile(cfg.SecretFile)
@@ -73,22 +58,4 @@ func gatewayAuthenticator(cfg Config) (auth.AuthenticatorFunc, error) {
 			Tenants: headers.Values("X-Querier-Allowed-Tenant"),
 		}, nil
 	}, nil
-}
-
-var errInvalidConfig = errors.New("gateway authentication: invalid config type")
-
-// NewFactory registers the trusted gateway authenticator.
-func NewFactory() extension.Factory {
-	return extension.NewFactory(
-		component.MustNewType("gatewayauth"), func() component.Config { return new(Config) }, create,
-	)
-}
-
-func create(_ context.Context, _ component.Settings, cfg component.Config) (extension.Extension, error) {
-	config, ok := cfg.(*Config)
-	if !ok {
-		return nil, errInvalidConfig
-	}
-
-	return gatewayAuthenticator(*config)
 }

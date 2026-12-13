@@ -28,9 +28,6 @@ import (
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
 )
 
-// DefaultEndpoint is the default HTTP listen address (the canonical Loki port).
-const DefaultEndpoint = "0.0.0.0:3100"
-
 const (
 	readHeaderTimeout = 10 * time.Second
 	floatBitSize      = 64
@@ -48,12 +45,6 @@ var (
 	errBadStep      = errors.New("lokiacceptor: invalid 'step' parameter")
 )
 
-// Config configures the Loki acceptor.
-type Config struct {
-	// Endpoint is the HTTP listen address.
-	Endpoint string `mapstructure:"endpoint"`
-}
-
 // Acceptor serves the Loki HTTP query API.
 type Acceptor struct {
 	cfg     Config
@@ -63,9 +54,7 @@ type Acceptor struct {
 
 // New builds a Loki acceptor bound to the given pipeline Handler.
 func New(cfg Config, handler pipeline.Handler) *Acceptor {
-	if cfg.Endpoint == "" {
-		cfg.Endpoint = DefaultEndpoint
-	}
+	cfg.applyDefaults()
 
 	return &Acceptor{cfg: cfg, handler: handler, server: nil}
 }
