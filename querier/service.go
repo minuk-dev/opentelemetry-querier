@@ -444,9 +444,12 @@ func (svc *Service) buildProcessors(
 			return nil, err
 		}
 
-		proc, err := factory.CreateProcessor(context.Background(), svc.settings(id), compCfg)
+		settings := svc.settings(id)
+		settings.Logger = settings.Logger.With("pipeline", pipelineName)
+
+		proc, err := factory.CreateProcessor(context.Background(), settings, compCfg)
 		if err != nil {
-			return nil, fmt.Errorf("querier: create processor %q: %w", idStr, err)
+			return nil, fmt.Errorf("querier: create processor %q in pipeline %q: %w", idStr, pipelineName, err)
 		}
 
 		out = append(out, proc)
