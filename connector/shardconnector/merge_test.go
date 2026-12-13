@@ -352,3 +352,43 @@ func TestLogTieUsesTargetOrder(t *testing.T) {
 	require.Len(t, result.GetLogs().GetRecords(), 1)
 	require.Equal(t, "a", result.GetLogs().GetRecords()[0].GetBody().GetStringValue())
 }
+
+func TestTopKRetainsRollup(t *testing.T) {
+	t.Parallel()
+
+	source := series("api", "seoul", 7, 2, 8)
+	source.TemporalAggregation = "sum"
+	source.GroupAggregation = "max"
+	source.Step = durationpb.New(time.Second)
+	source.TemporalBoundaries = []*timestamppb.Timestamp{
+		timestamppb.New(time.Unix(0, 0)), timestamppb.New(time.Unix(3, 0)),
+	}
+	worker := build(t, shardconnector.NewFactory(), config(t), map[string]pipeline.Handler{
+		east: pipeline.HandlerFunc(func(context.Context, *qdata.Query) (*qdata.Result, error) {
+			return metrics(source), nil
+		}),
+		west: respond(metrics(series("api", "busan", 7, 6, 1))),
+	})
+	query := selectQuery(match("seoul", qdata.MatchEqual))
+	query.Plan = qdata.Plan(qdata.AggregateNode(qdata.AggTopK, nil, nil, 1, query.GetPlan().GetRoot()))
+	direct, err := worker.Dispatch(t.Context(), query)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(source, direct.GetMetrics().GetSeries()[0]))
+
+	want := proto.CloneOf(source)
+	want.Points = []*qdata.MetricPoint{want.GetPoints()[0], want.GetPoints()[2]}
+	query = selectQuery(nil)
+	query.Plan = qdata.Plan(qdata.AggregateNode(qdata.AggTopK, nil, nil, 1, query.GetPlan().GetRoot()))
+	result, err := worker.Dispatch(t.Context(), query)
+	require.NoError(t, err)
+
+	rows := result.GetMetrics().GetSeries()
+	require.Len(t, rows, 2)
+	require.Len(t, rows[1].GetPoints(), 1)
+
+	source.Step.Seconds = 9
+	source.TemporalBoundaries[0].Seconds = 42
+	source.Attributes.Reset()
+	source.Points[0].Reset()
+	require.True(t, proto.Equal(want, rows[0]), "got %v", rows[0])
+}
