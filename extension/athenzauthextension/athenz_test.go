@@ -1,9 +1,17 @@
 package athenzauthextension //nolint:testpackage // Injects a role verifier.
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/minuk-dev/opentelemetry-querier/component"
 
 	"github.com/AthenZ/athenz-authorizer/v5/role"
 	"github.com/minuk-dev/opentelemetry-querier/qerror"
@@ -51,6 +59,58 @@ func TestVerifyRoleToken(t *testing.T) {
 			require.Equal(t, "alice", principal.Principal)
 			require.Equal(t, []string{"reader"}, principal.Roles)
 			require.Equal(t, []string{"a"}, principal.Tenants)
+		})
+	}
+}
+
+func TestScopedRefreshWarning(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"east", "west"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					logs     bytes.Buffer
+					settings component.Settings
+				)
+
+				factory := NewFactory()
+				settings.ID = component.NewIDWithName(factory.Type(), name)
+				settings.Logger = slog.New(slog.NewJSONHandler(&logs, nil)).With("component", settings.ID.String())
+				cfg := &Config{Domain: "team", Tenant: "tenant",
+					ZTSURL: "https://zts.invalid", RefreshInterval: time.Second, MaxKeyAge: time.Minute}
+				instance, err := factory.CreateExtension(t.Context(), settings, cfg)
+				require.NoError(t, err)
+
+				target, ok := instance.(*Authenticator)
+				require.True(t, ok)
+
+				var healthy atomic.Bool
+				healthy.Store(true)
+
+				target.refresh = func(context.Context) error {
+					if healthy.Load() {
+						return nil
+					}
+
+					return context.DeadlineExceeded
+				}
+				require.NoError(t, target.Start(t.Context(), nil))
+				healthy.Store(false)
+				synctest.Wait()
+				time.Sleep(time.Second)
+				synctest.Wait()
+				require.NoError(t, target.Shutdown(t.Context()))
+
+				var event map[string]any
+				require.NoError(t, json.Unmarshal(logs.Bytes(), &event))
+				require.Equal(t, "Athenz key refresh failed", event["msg"])
+				require.Equal(t, settings.ID.String(), event["component"])
+				require.Equal(t, "team", event["domain"])
+				require.Equal(t, "WARN", event["level"])
+				require.Len(t, event, 5)
+			})
 		})
 	}
 }

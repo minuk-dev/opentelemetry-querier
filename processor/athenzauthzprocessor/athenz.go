@@ -2,6 +2,7 @@
 package athenzauthzprocessor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -59,6 +60,7 @@ type policyProcessor struct {
 	domain      string
 	allows      func(qdata.Identity) bool
 	check       func(context.Context, string, []string, string, string) error
+	logger      *slog.Logger
 	lastRefresh atomic.Int64
 	cancel      context.CancelFunc
 	done        chan struct{}
@@ -76,7 +78,7 @@ func defaultConfig() component.Config {
 	}
 }
 
-func create(_ context.Context, _ component.Settings, cfg component.Config) (processor.Processor, error) {
+func create(_ context.Context, settings component.Settings, cfg component.Config) (processor.Processor, error) {
 	config, ok := cfg.(*Config)
 	if !ok || config.Authenticator == "" || !identifier.MatchString(config.Action) ||
 		!identifier.MatchString(config.ResourcePrefix) || config.RefreshInterval < time.Second ||
@@ -85,7 +87,8 @@ func create(_ context.Context, _ component.Settings, cfg component.Config) (proc
 	}
 
 	return &policyProcessor{
-		Base: processor.Base{}, config: *config, domain: "", allows: nil, check: nil,
+		logger: cmp.Or(settings.Logger, slog.Default()),
+		Base:   processor.Base{}, config: *config, domain: "", allows: nil, check: nil,
 		lastRefresh: atomic.Int64{}, cancel: nil, done: nil,
 	}, nil
 }
@@ -183,7 +186,7 @@ func (p *policyProcessor) refresh(ctx context.Context, update func(context.Conte
 		case <-ticker.C:
 			err := update(ctx)
 			if err != nil {
-				slog.Warn("Athenz policy refresh failed", "domain", p.domain)
+				p.logger.Warn("Athenz policy refresh failed", "domain", p.domain)
 
 				continue
 			}
