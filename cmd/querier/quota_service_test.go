@@ -14,12 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/minuk-dev/opentelemetry-querier/acceptor"
 	"github.com/minuk-dev/opentelemetry-querier/acceptor/otqpacceptor"
-	"github.com/minuk-dev/opentelemetry-querier/component"
-	"github.com/minuk-dev/opentelemetry-querier/dispatcher"
 	otqp "github.com/minuk-dev/opentelemetry-querier/gen/otqp/v1"
-	"github.com/minuk-dev/opentelemetry-querier/pipeline"
 	"github.com/minuk-dev/opentelemetry-querier/qdata"
 	"github.com/minuk-dev/opentelemetry-querier/querier"
 	"google.golang.org/protobuf/proto"
@@ -37,7 +33,7 @@ acceptors:
     auth:
       authenticator: gatewayauth/edge
 dispatchers:
-  recorded: {}
+  capture: {}
 service:
   extensions: [gatewayauth/edge]
   shared_quota:
@@ -50,7 +46,7 @@ service:
     metrics:
       query_timeout: 3s
       acceptors: [otqp]
-      dispatchers: [recorded]
+      dispatchers: [capture]
 `
 
 type quotaFixture struct {
@@ -90,43 +86,10 @@ func (f *quotaFixture) start(t *testing.T) quotaReplica {
 
 	cfg, err := querier.LoadConfig(f.path)
 	checkAuthErr(t, err)
-	factories, err := components()
-	checkAuthErr(t, err)
+	factories, servers := authRegistry(t, f.backend)
+	stop := startYAMLService(t, factories, cfg)
 
-	typ := component.MustNewType("recorded")
-	factories.Dispatchers[typ] = dispatcher.NewFactory(typ, func() component.Config { return new(struct{}) },
-		func(context.Context, component.Settings, component.Config) (dispatcher.Dispatcher, error) {
-			return f.backend, nil
-		})
-
-	var server *otqpacceptor.Acceptor
-
-	otqpType := component.MustNewType("otqp")
-	factory := factories.Acceptors[otqpType]
-	factories.Acceptors[otqpType] = acceptor.NewFactory(otqpType, factory.CreateDefaultConfig,
-		func(ctx context.Context, set component.Settings, conf component.Config,
-			next pipeline.Handler) (acceptor.Acceptor, error) {
-			instance, err := factory.CreateAcceptor(ctx, set, conf, next)
-			if err != nil {
-				return nil, fmt.Errorf("OTQP: %w", err)
-			}
-
-			server, _ = instance.(*otqpacceptor.Acceptor)
-
-			return instance, nil
-		})
-	svc, err := querier.Build(factories, cfg, buildInfo)
-	checkAuthErr(t, err)
-
-	stop := sync.OnceFunc(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-
-		checkAuthErr(t, svc.Shutdown(ctx))
-	})
-	t.Cleanup(stop)
-	checkAuthErr(t, svc.Start(t.Context()))
-
+	server := servers[""]
 	if server == nil {
 		t.Fatal("missing OTQP server")
 	}
@@ -176,9 +139,11 @@ func (r quotaReplica) check(t *testing.T, tenant string, want int) {
 		calls++
 	}
 
+	r.backend.seen.Store(nil)
+
 	got := r.request(t, tenant)
 	if want == http.StatusOK {
-		identity := r.backend.seen.Load()
+		identity := r.backend.seen.Swap(nil)
 		if identity == nil || identity.Tenant != tenant || identity.Principal != authUser {
 			t.Fatal("wrong verified identity")
 		}
@@ -260,7 +225,27 @@ func TestSharedQuotaRefill(t *testing.T) {
 	first.check(t, "a", http.StatusOK)
 	first.check(t, "a", http.StatusOK)
 	second.check(t, "a", http.StatusTooManyRequests)
-	time.Sleep(2100 * time.Millisecond)
-	second.check(t, "a", http.StatusOK)
-	first.check(t, "a", http.StatusTooManyRequests)
+	// Redis controls the refill clock. Retry only quota rejections and
+	// verify that the probes did not reach storage before a token returned.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+
+		status := second.request(t, "a")
+		if status == http.StatusOK {
+			if fixture.backend.calls.Load() != 3 {
+				t.Fatal("unexpected storage calls during refill")
+			}
+
+			first.check(t, "a", http.StatusTooManyRequests)
+
+			return
+		}
+
+		if status != http.StatusTooManyRequests {
+			t.Fatalf("unexpected refill status %d", status)
+		}
+	}
+
+	t.Fatal("shared quota did not refill within five seconds")
 }
