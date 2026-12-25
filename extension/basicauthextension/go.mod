@@ -1,20 +1,20 @@
 module github.com/minuk-dev/opentelemetry-querier/extension/basicauthextension
 
-go 1.25.4
+go 1.26.0
 
 require (
 	github.com/minuk-dev/opentelemetry-querier/component v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/qdata v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/qerror v0.1.0
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/crypto v0.55.0
+	golang.org/x/crypto v0.62.0
 )
 
 require (
 	github.com/minuk-dev/opentelemetry-querier/gen v0.1.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/text v0.41.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
