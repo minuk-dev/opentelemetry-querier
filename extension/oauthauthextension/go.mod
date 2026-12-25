@@ -3,7 +3,7 @@ module github.com/minuk-dev/opentelemetry-querier/extension/oauthauthextension
 go 1.25.4
 
 require (
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/minuk-dev/opentelemetry-querier/component v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/extension/jwtauthextension v0.1.0
 	github.com/minuk-dev/opentelemetry-querier/qerror v0.1.0

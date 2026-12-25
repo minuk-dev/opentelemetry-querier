@@ -1,10 +1,10 @@
 module github.com/minuk-dev/opentelemetry-querier/cmd/builder
 
-go 1.25.4
+go 1.26.0
 
 require (
-	github.com/go-viper/mapstructure/v2 v2.5.0
-	golang.org/x/mod v0.37.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
+	golang.org/x/mod v0.44.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
